@@ -5,6 +5,7 @@ import re
 import urllib.request
 import urllib.error
 import gzip
+import time
 import asyncio
 import websockets
 from urllib.parse import urlencode
@@ -24,6 +25,11 @@ app.add_middleware(
 )
 
 SIFTING_BASE_URL = "https://api.sifting.io"
+
+# Short-lived in-process cache prevents repeated chart requests from refetching
+# identical history while users switch between tabs or revisit a timeframe.
+BARS_CACHE = {}
+BARS_CACHE_TTL_SECONDS = 20
 
 MARKETS = {
     "forex": "forex",
@@ -228,6 +234,12 @@ def market_bars(market: str, symbol: str, interval: str = "5m", limit: int = 300
     if limit < 50 or limit > 1000:
         raise HTTPException(status_code=400, detail="Limit must be between 50 and 1000")
 
+    cache_key = (market, symbol, interval, limit)
+    cached = BARS_CACHE.get(cache_key)
+    now_monotonic = time.monotonic()
+    if cached and now_monotonic - cached["stored_at"] < BARS_CACHE_TTL_SECONDS:
+        return cached["payload"]
+
     from datetime import timedelta
     now = datetime.now(timezone.utc)
     duration_minutes = {
@@ -236,9 +248,14 @@ def market_bars(market: str, symbol: str, interval: str = "5m", limit: int = 300
         "2h": 120, "3h": 180, "4h": 240, "6h": 360, "8h": 480,
         "12h": 720, "1d": 1440, "1w": 10080, "1mo": 43200
     }[interval]
-    start = (now - timedelta(minutes=duration_minutes * limit * 1.5 + 1440)).date().isoformat()
+    source_minutes = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60,
+                      "1d": 1440, "1w": 10080, "1mo": 43200}[source_interval]
+    source_multiplier = max(1, (duration_minutes + source_minutes - 1) // source_minutes)
+    source_limit = min(2000, limit * source_multiplier + 10)
+    lookback_minutes = source_minutes * source_limit * 1.5 + 1440
+    start = (now - timedelta(minutes=lookback_minutes)).date().isoformat()
     end = now.date().isoformat()
-    params = urlencode({"start": start, "end": end, "interval": source_interval, "limit": min(2000, max(300, limit * (duration_minutes // max(1, {"1m":1,"5m":5,"15m":15,"30m":30,"1h":60}.get(source_interval, duration_minutes)) + 5)))})
+    params = urlencode({"start": start, "end": end, "interval": source_interval, "limit": source_limit})
     url = (
         f"{SIFTING_BASE_URL}/v1/hist/{market_paths[market]}/"
         f"{symbol}/bars?{params}"
@@ -252,7 +269,7 @@ def market_bars(market: str, symbol: str, interval: str = "5m", limit: int = 300
         }
     )
     try:
-        with urllib.request.urlopen(request, timeout=25) as response:
+        with urllib.request.urlopen(request, timeout=15) as response:
             payload = response.read()
             if response.headers.get("Content-Encoding", "").lower() == "gzip":
                 payload = gzip.decompress(payload)
@@ -288,7 +305,7 @@ def market_bars(market: str, symbol: str, interval: str = "5m", limit: int = 300
                     grouped[bucket]["close"] = candle["close"]
             candles = sorted(grouped.values(), key=lambda candle: candle["time"])
         candles = candles[-limit:]
-        return {
+        payload = {
             "provider": "SiftingIO",
             "status": "connected",
             "market": market,
@@ -297,6 +314,16 @@ def market_bars(market: str, symbol: str, interval: str = "5m", limit: int = 300
             "source_interval": source_interval,
             "candles": candles
         }
+        # Keep cache bounded and cache only valid provider responses.
+        if len(BARS_CACHE) > 300:
+            expired = [key for key, value in BARS_CACHE.items()
+                       if now_monotonic - value["stored_at"] >= BARS_CACHE_TTL_SECONDS]
+            for key in expired:
+                BARS_CACHE.pop(key, None)
+            if len(BARS_CACHE) > 300:
+                BARS_CACHE.clear()
+        BARS_CACHE[cache_key] = {"stored_at": time.monotonic(), "payload": payload}
+        return payload
     except urllib.error.HTTPError as error:
         provider_body = error.read().decode("utf-8", errors="replace")[:500]
         try:
