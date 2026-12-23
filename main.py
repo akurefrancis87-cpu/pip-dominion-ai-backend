@@ -251,43 +251,80 @@ def market_bars(market: str, symbol: str, interval: str = "5m", limit: int = 300
     source_minutes = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60,
                       "1d": 1440, "1w": 10080, "1mo": 43200}[source_interval]
     source_multiplier = max(1, (duration_minutes + source_minutes - 1) // source_minutes)
-    source_limit = min(2000, limit * source_multiplier + 10)
+    source_limit = limit * source_multiplier + 10
     lookback_minutes = source_minutes * source_limit * 1.5 + 1440
-    start = (now - timedelta(minutes=lookback_minutes)).date().isoformat()
-    end = now.date().isoformat()
-    params = urlencode({"start": start, "end": end, "interval": source_interval, "limit": source_limit})
-    url = (
-        f"{SIFTING_BASE_URL}/v1/hist/{market_paths[market]}/"
-        f"{symbol}/bars?{params}"
-    )
-    request = urllib.request.Request(
-        url,
-        headers={
-            "X-API-Key": api_key,
-            "Accept": "application/json",
-            "Accept-Encoding": "gzip"
-        }
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            payload = response.read()
-            if response.headers.get("Content-Encoding", "").lower() == "gzip":
-                payload = gzip.decompress(payload)
-            result = json.loads(payload.decode("utf-8"))
+    start = (now - timedelta(minutes=lookback_minutes)).isoformat(timespec="seconds").replace("+00:00", "Z")
+    end = now.isoformat(timespec="seconds").replace("+00:00", "Z")
 
-        rows = result.get("data", []) if isinstance(result, dict) else []
+    # SiftingIO historical bars are cursor-paginated. A single response can
+    # contain only the first page of the requested window, leaving charts stale.
+    page_limit = 1000
+    base_params = {
+        "start": start,
+        "end": end,
+        "interval": source_interval,
+        "limit": page_limit
+    }
+    headers = {
+        "X-API-Key": api_key,
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip"
+    }
+    rows = []
+    cursor = None
+    seen_cursors = set()
+    max_pages = 20
+
+    try:
+        for page_number in range(max_pages):
+            page_params = dict(base_params)
+            if cursor:
+                page_params["cursor"] = cursor
+            params = urlencode(page_params)
+            url = (
+                f"{SIFTING_BASE_URL}/v1/hist/{market_paths[market]}/"
+                f"{symbol}/bars?{params}"
+            )
+            request = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(request, timeout=20) as response:
+                page_payload = response.read()
+                if response.headers.get("Content-Encoding", "").lower() == "gzip":
+                    page_payload = gzip.decompress(page_payload)
+                page_result = json.loads(page_payload.decode("utf-8"))
+
+            if not isinstance(page_result, dict):
+                raise HTTPException(status_code=502, detail="SiftingIO returned an invalid historical-bars response")
+            page_rows = page_result.get("data", [])
+            if not isinstance(page_rows, list):
+                raise HTTPException(status_code=502, detail="SiftingIO returned invalid historical candle data")
+            rows.extend(page_rows)
+
+            meta = page_result.get("meta") or {}
+            next_cursor = meta.get("next_cursor")
+            if not next_cursor:
+                break
+            if next_cursor in seen_cursors:
+                raise HTTPException(status_code=502, detail="SiftingIO repeated a historical-data cursor")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        else:
+            raise HTTPException(status_code=502, detail="SiftingIO historical data exceeded the safe pagination limit")
+
         candles = []
+        unique_candles = {}
         for item in rows:
             try:
-                candles.append({
+                candle = {
                     "time": int(item["t"]) // 1000,
                     "open": float(item["o"]),
                     "high": float(item["h"]),
                     "low": float(item["l"]),
                     "close": float(item["c"])
-                })
+                }
+                unique_candles[candle["time"]] = candle
             except (KeyError, TypeError, ValueError):
                 continue
+        candles = sorted(unique_candles.values(), key=lambda candle: candle["time"])
         candles.sort(key=lambda candle: candle["time"])
         if interval in synthetic_sources:
             bucket_seconds = duration_minutes * 60
