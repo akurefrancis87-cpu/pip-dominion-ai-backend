@@ -5,10 +5,12 @@ import re
 import urllib.request
 import urllib.error
 import gzip
+import asyncio
+import websockets
 from urllib.parse import urlencode
 
 from datetime import datetime, timezone
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(title="PIP DOMINION AI Backend")
@@ -125,6 +127,78 @@ def market_quote(market: str, symbol: str):
         )
 
 
+@app.websocket("/ws/market/{market}/{symbol}")
+async def market_stream(websocket: WebSocket, market: str, symbol: str):
+    """Securely proxy one SiftingIO live tick stream without exposing the API key."""
+    await websocket.accept()
+    api_key = os.getenv("SIFTING_API_KEY")
+    market = market.lower()
+    symbol = symbol.upper()
+    products = {"forex": "fx", "crypto": "cex", "commodities": "com"}
+
+    if not api_key:
+        await websocket.send_json({"f": "error", "message": "Market-data API key is not configured"})
+        await websocket.close(code=1011)
+        return
+    if market not in products or not re.fullmatch(r"[A-Z0-9]{3,20}", symbol):
+        await websocket.send_json({"f": "error", "message": "Unsupported market or invalid symbol"})
+        await websocket.close(code=1008)
+        return
+
+    try:
+        async with websockets.connect(
+            "wss://stream.sifting.io/ws/v1",
+            open_timeout=10,
+            close_timeout=5,
+            ping_interval=None,
+            max_size=1024 * 1024
+        ) as upstream:
+            await upstream.send(json.dumps({"op": "auth", "key": api_key}))
+            auth_frame = json.loads(await asyncio.wait_for(upstream.recv(), timeout=5))
+            if auth_frame.get("f") != "ack" or auth_frame.get("op") != "auth":
+                await websocket.send_json({
+                    "f": "error",
+                    "message": auth_frame.get("message", "SiftingIO live-stream authentication failed")
+                })
+                return
+
+            await upstream.send(json.dumps({
+                "op": "subscribe",
+                "product": products[market],
+                "symbols": [symbol]
+            }))
+            await websocket.send_json({"f": "status", "status": "connected", "symbol": symbol})
+
+            while True:
+                try:
+                    raw = await asyncio.wait_for(upstream.recv(), timeout=25)
+                    frame = json.loads(raw)
+                    if frame.get("f") == "tick" and frame.get("s") == symbol:
+                        await websocket.send_json(frame)
+                    elif frame.get("f") == "error":
+                        await websocket.send_json(frame)
+                        break
+                except asyncio.TimeoutError:
+                    await upstream.send(json.dumps({"op": "ping"}))
+                    await websocket.send_json({"f": "status", "status": "connected", "symbol": symbol})
+
+    except WebSocketDisconnect:
+        pass
+    except Exception as error:
+        try:
+            await websocket.send_json({
+                "f": "error",
+                "message": "Live market stream disconnected. Reconnecting is safe."
+            })
+        except Exception:
+            pass
+    finally:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+
+
 @app.get("/api/market/bars/{market}/{symbol}")
 def market_bars(market: str, symbol: str, interval: str = "5m", limit: int = 300):
     api_key = os.getenv("SIFTING_API_KEY")
@@ -224,7 +298,17 @@ def market_bars(market: str, symbol: str, interval: str = "5m", limit: int = 300
             "candles": candles
         }
     except urllib.error.HTTPError as error:
-        raise HTTPException(status_code=502, detail=f"SiftingIO historical bars request failed with HTTP {error.code}")
+        provider_body = error.read().decode("utf-8", errors="replace")[:500]
+        try:
+            provider_error = json.loads(provider_body)
+            provider_detail = provider_error.get("message") or provider_error.get("error") or provider_body
+        except Exception:
+            provider_detail = provider_body or "No provider error detail returned"
+        status_code = error.code if error.code in (400, 403, 404, 429) else 502
+        raise HTTPException(
+            status_code=status_code,
+            detail=f"SiftingIO historical bars HTTP {error.code}: {provider_detail}"
+        )
     except HTTPException:
         raise
     except Exception as error:
