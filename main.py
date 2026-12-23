@@ -142,17 +142,29 @@ def market_bars(market: str, symbol: str, interval: str = "5m", limit: int = 300
         raise HTTPException(status_code=400, detail="Unsupported market")
     if not re.fullmatch(r"[A-Z0-9]{3,20}", symbol):
         raise HTTPException(status_code=400, detail="Invalid symbol")
-    if interval not in {"1m", "5m", "15m"}:
-        raise HTTPException(status_code=400, detail="Supported chart intervals are 1m, 5m and 15m")
+    native_intervals = {"1m", "5m", "15m", "30m", "1h", "1d", "1w", "1mo"}
+    synthetic_sources = {
+        "2m": "1m", "3m": "1m", "4m": "1m", "10m": "5m",
+        "20m": "5m", "45m": "15m", "2h": "1h", "3h": "1h",
+        "4h": "1h", "6h": "1h", "8h": "1h", "12h": "1h"
+    }
+    if interval not in native_intervals | set(synthetic_sources):
+        raise HTTPException(status_code=400, detail="Unsupported timeframe. Use 1m to 12h, 1d, 1w or 1mo.")
+    source_interval = synthetic_sources.get(interval, interval)
     if limit < 50 or limit > 1000:
         raise HTTPException(status_code=400, detail="Limit must be between 50 and 1000")
 
     from datetime import timedelta
     now = datetime.now(timezone.utc)
-    minutes = int(interval[:-1])
-    start = (now - timedelta(minutes=minutes * limit + minutes * 20)).date().isoformat()
+    duration_minutes = {
+        "1m": 1, "2m": 2, "3m": 3, "4m": 4, "5m": 5, "10m": 10,
+        "15m": 15, "20m": 20, "30m": 30, "45m": 45, "1h": 60,
+        "2h": 120, "3h": 180, "4h": 240, "6h": 360, "8h": 480,
+        "12h": 720, "1d": 1440, "1w": 10080, "1mo": 43200
+    }[interval]
+    start = (now - timedelta(minutes=duration_minutes * limit * 1.5 + 1440)).date().isoformat()
     end = now.date().isoformat()
-    params = urlencode({"start": start, "end": end, "interval": interval, "limit": limit})
+    params = urlencode({"start": start, "end": end, "interval": source_interval, "limit": min(2000, max(300, limit * (duration_minutes // max(1, {"1m":1,"5m":5,"15m":15,"30m":30,"1h":60}.get(source_interval, duration_minutes)) + 5)))})
     url = (
         f"{SIFTING_BASE_URL}/v1/hist/{market_paths[market]}/"
         f"{symbol}/bars?{params}"
@@ -186,12 +198,29 @@ def market_bars(market: str, symbol: str, interval: str = "5m", limit: int = 300
             except (KeyError, TypeError, ValueError):
                 continue
         candles.sort(key=lambda candle: candle["time"])
+        if interval in synthetic_sources:
+            bucket_seconds = duration_minutes * 60
+            grouped = {}
+            for candle in candles:
+                bucket = (candle["time"] // bucket_seconds) * bucket_seconds
+                if bucket not in grouped:
+                    grouped[bucket] = {
+                        "time": bucket, "open": candle["open"], "high": candle["high"],
+                        "low": candle["low"], "close": candle["close"]
+                    }
+                else:
+                    grouped[bucket]["high"] = max(grouped[bucket]["high"], candle["high"])
+                    grouped[bucket]["low"] = min(grouped[bucket]["low"], candle["low"])
+                    grouped[bucket]["close"] = candle["close"]
+            candles = sorted(grouped.values(), key=lambda candle: candle["time"])
+        candles = candles[-limit:]
         return {
             "provider": "SiftingIO",
             "status": "connected",
             "market": market,
             "symbol": symbol,
             "interval": interval,
+            "source_interval": source_interval,
             "candles": candles
         }
     except urllib.error.HTTPError as error:
@@ -200,3 +229,61 @@ def market_bars(market: str, symbol: str, interval: str = "5m", limit: int = 300
         raise
     except Exception as error:
         raise HTTPException(status_code=502, detail="Unable to retrieve historical candles from SiftingIO")
+
+
+@app.get("/api/market/analyze/{market}/{symbol}")
+def analyze_market(market: str, symbol: str, interval: str = "15m"):
+    data = market_bars(market, symbol, interval=interval, limit=300)
+    candles = data.get("candles", [])
+    if len(candles) < 30:
+        raise HTTPException(status_code=422, detail="Not enough historical candles to analyse this instrument and timeframe.")
+
+    highs = [c["high"] for c in candles]
+    lows = [c["low"] for c in candles]
+    closes = [c["close"] for c in candles]
+    last = candles[-1]
+    recent_high = max(highs[-20:-1])
+    recent_low = min(lows[-20:-1])
+    previous_high = max(highs[-40:-20])
+    previous_low = min(lows[-40:-20])
+    direction = "Bullish" if closes[-1] > closes[-20] else "Bearish" if closes[-1] < closes[-20] else "Sideways"
+    structure = "BOS bullish" if last["close"] > recent_high else "BOS bearish" if last["close"] < recent_low else "No confirmed break of structure"
+    if direction == "Bullish" and last["close"] < previous_low:
+        structure = "Potential bearish CHOCH"
+    elif direction == "Bearish" and last["close"] > previous_high:
+        structure = "Potential bullish CHOCH"
+
+    fvg = None
+    for i in range(max(2, len(candles)-30), len(candles)):
+        left, right = candles[i-2], candles[i]
+        if left["high"] < right["low"]:
+            fvg = {"type":"Bullish FVG", "low":left["high"], "high":right["low"]}
+        elif left["low"] > right["high"]:
+            fvg = {"type":"Bearish FVG", "low":right["high"], "high":left["low"]}
+
+    atr = sum(c["high"] - c["low"] for c in candles[-14:]) / 14
+    sweep = "Possible buy-side liquidity sweep" if last["high"] > recent_high and last["close"] < recent_high else "Possible sell-side liquidity sweep" if last["low"] < recent_low and last["close"] > recent_low else "No recent liquidity sweep detected"
+    setup = None
+    if fvg and ((direction == "Bullish" and "Bullish" in fvg["type"]) or (direction == "Bearish" and "Bearish" in fvg["type"])):
+        entry = (fvg["low"] + fvg["high"]) / 2
+        bullish = direction == "Bullish"
+        stop = fvg["low"] - atr * 0.25 if bullish else fvg["high"] + atr * 0.25
+        risk = abs(entry - stop)
+        setup = {
+            "direction": "BUY" if bullish else "SELL",
+            "entry_type": "Fair Value Gap",
+            "entry": round(entry, 8),
+            "stop_loss": round(stop, 8),
+            "take_profit_1": round(entry + (risk*2 if bullish else -risk*2), 8),
+            "take_profit_2": round(entry + (risk*3 if bullish else -risk*3), 8),
+            "risk_reward": "1:2 / 1:3"
+        }
+
+    return {
+        "provider": "Pip Dominion rule-based SMC engine",
+        "market": market.lower(), "symbol": symbol.upper(), "interval": interval,
+        "direction": direction, "structure": structure, "liquidity": sweep,
+        "fair_value_gap": fvg, "latest_price": last["close"],
+        "setup": setup,
+        "disclaimer": "Rule-based technical output, not a guaranteed signal. Confirm zones and execution conditions before trading."
+    }
