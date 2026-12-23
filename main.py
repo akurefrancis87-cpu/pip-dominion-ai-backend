@@ -263,27 +263,64 @@ def analyze_market(market: str, symbol: str, interval: str = "15m"):
 
     atr = sum(c["high"] - c["low"] for c in candles[-14:]) / 14
     sweep = "Possible buy-side liquidity sweep" if last["high"] > recent_high and last["close"] < recent_high else "Possible sell-side liquidity sweep" if last["low"] < recent_low and last["close"] > recent_low else "No recent liquidity sweep detected"
+    bullish = direction == "Bullish"
+    order_block = None
+    for i in range(len(candles)-2, max(0, len(candles)-25), -1):
+        candidate = candles[i]
+        following = candles[i+1]
+        if bullish and candidate["close"] < candidate["open"] and following["close"] > candidate["high"]:
+            order_block = {"type":"Bullish Order Block", "low":candidate["low"], "high":candidate["open"]}
+            break
+        if direction == "Bearish" and candidate["close"] > candidate["open"] and following["close"] < candidate["low"]:
+            order_block = {"type":"Bearish Order Block", "low":candidate["open"], "high":candidate["high"]}
+            break
+
+    recent_range_high = max(highs[-30:])
+    recent_range_low = min(lows[-30:])
+    demand_zone = {"type":"Demand Zone", "low":recent_range_low, "high":recent_range_low + atr * 0.5}
+    supply_zone = {"type":"Supply Zone", "low":recent_range_high - atr * 0.5, "high":recent_range_high}
+    candidates = []
+    if bullish:
+        if order_block and order_block["type"].startswith("Bullish"):
+            candidates.append(order_block)
+        if fvg and fvg["type"].startswith("Bullish"):
+            candidates.append(fvg)
+        candidates.append(demand_zone)
+    elif direction == "Bearish":
+        if order_block and order_block["type"].startswith("Bearish"):
+            candidates.append(order_block)
+        if fvg and fvg["type"].startswith("Bearish"):
+            candidates.append(fvg)
+        candidates.append(supply_zone)
+
     setup = None
-    if fvg and ((direction == "Bullish" and "Bullish" in fvg["type"]) or (direction == "Bearish" and "Bearish" in fvg["type"])):
-        entry = (fvg["low"] + fvg["high"]) / 2
-        bullish = direction == "Bullish"
-        stop = fvg["low"] - atr * 0.25 if bullish else fvg["high"] + atr * 0.25
+    for zone in candidates:
+        entry = (zone["low"] + zone["high"]) / 2
+        if abs(last["close"] - entry) > atr * 3:
+            continue
+        stop = zone["low"] - atr * 0.25 if bullish else zone["high"] + atr * 0.25
         risk = abs(entry - stop)
+        if risk <= 0:
+            continue
         setup = {
             "direction": "BUY" if bullish else "SELL",
-            "entry_type": "Fair Value Gap",
+            "entry_type": zone["type"],
+            "zone_low": round(zone["low"], 8),
+            "zone_high": round(zone["high"], 8),
             "entry": round(entry, 8),
             "stop_loss": round(stop, 8),
             "take_profit_1": round(entry + (risk*2 if bullish else -risk*2), 8),
             "take_profit_2": round(entry + (risk*3 if bullish else -risk*3), 8),
             "risk_reward": "1:2 / 1:3"
         }
+        break
 
     return {
         "provider": "Pip Dominion rule-based SMC engine",
         "market": market.lower(), "symbol": symbol.upper(), "interval": interval,
         "direction": direction, "structure": structure, "liquidity": sweep,
-        "fair_value_gap": fvg, "latest_price": last["close"],
-        "setup": setup,
+        "fair_value_gap": fvg, "order_block": order_block,
+        "demand_zone": demand_zone, "supply_zone": supply_zone,
+        "latest_price": last["close"], "setup": setup,
         "disclaimer": "Rule-based technical output, not a guaranteed signal. Confirm zones and execution conditions before trading."
     }
