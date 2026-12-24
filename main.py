@@ -33,7 +33,9 @@ SIFTING_BASE_URL = "https://api.sifting.io"
 # Short-lived in-process cache prevents repeated chart requests from refetching
 # identical history while users switch between tabs or revisit a timeframe.
 BARS_CACHE = {}
-BARS_CACHE_TTL_SECONDS = 20
+BARS_CACHE_TTL_SECONDS = 60
+QUOTE_CACHE = {}
+QUOTE_CACHE_TTL_SECONDS = 3
 
 MARKETS = {
     "forex": "forex",
@@ -83,6 +85,12 @@ def market_quote(market: str, symbol: str):
             detail="Invalid symbol"
         )
 
+    cache_key = (market, symbol)
+    cached_quote = QUOTE_CACHE.get(cache_key)
+    now_monotonic = time.monotonic()
+    if cached_quote and now_monotonic - cached_quote["stored_at"] < QUOTE_CACHE_TTL_SECONDS:
+        return cached_quote["payload"]
+
     url = (
         f"{SIFTING_BASE_URL}/v1/last/quote/"
         f"{MARKETS[market]}/{symbol}"
@@ -109,7 +117,7 @@ def market_quote(market: str, symbol: str):
         bid = float(result["b"])
         ask = float(result["a"])
 
-        return {
+        payload = {
             "provider": "SiftingIO",
             "status": "connected",
             "market": market,
@@ -120,6 +128,10 @@ def market_quote(market: str, symbol: str):
             "spread": ask - bid,
             "timestamp": result.get("t")
         }
+        if len(QUOTE_CACHE) > 500:
+            QUOTE_CACHE.clear()
+        QUOTE_CACHE[cache_key] = {"stored_at": time.monotonic(), "payload": payload}
+        return payload
 
     except HTTPException:
         raise
