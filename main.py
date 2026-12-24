@@ -557,7 +557,7 @@ Rules:
         )
         raw_text = (response.output_text or "").strip()
         if raw_text.startswith("```"):
-            raw_text = re.sub(r"^\`\`\`(?:json)?\\s*|\\s*\`\`\`$", "", raw_text, flags=re.IGNORECASE)
+            raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.IGNORECASE)
         result = json.loads(raw_text)
         if not isinstance(result, dict):
             raise ValueError("AI response was not a JSON object")
