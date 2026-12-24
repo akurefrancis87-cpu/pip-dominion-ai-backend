@@ -1,5 +1,6 @@
  
 import os
+import logging
 import base64
 import json
 import re
@@ -14,6 +15,8 @@ from urllib.parse import urlencode
 from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
+
+logger = logging.getLogger("pip_dominion_ai")
 
 app = FastAPI(title="PIP DOMINION AI Backend")
 
@@ -580,4 +583,5 @@ Rules:
         message = str(error)
         if "authentication" in message.lower() or "api key" in message.lower():
             raise HTTPException(status_code=503, detail="OpenAI API authentication failed. Check OPENAI_API_KEY in Render.")
-        raise HTTPException(status_code=502, detail="AI chart analysis failed. Check the Render logs and try again.")
+        logger.exception("AI chart analysis failed (%s): %s", type(error).__name__, message[:1000])
+        raise HTTPException(status_code=502, detail=f"AI chart analysis failed ({type(error).__name__}). Check the Render logs for the detailed cause.")
