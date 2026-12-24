@@ -1,5 +1,6 @@
  
 import os
+import base64
 import json
 import re
 import urllib.request
@@ -11,7 +12,7 @@ import websockets
 from urllib.parse import urlencode
 
 from datetime import datetime, timezone
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(title="PIP DOMINION AI Backend")
@@ -472,3 +473,111 @@ def analyze_market(market: str, symbol: str, interval: str = "15m"):
         "latest_price": last["close"], "setup": setup,
         "disclaimer": "Rule-based technical output, not a guaranteed signal. Confirm zones and execution conditions before trading."
     }
+
+
+@app.post("/api/ai/analyze-chart")
+async def analyze_uploaded_chart(
+    chart: UploadFile = File(...),
+    symbol: str = Form(""),
+    timeframe: str = Form(""),
+    platform: str = Form("MT5")
+):
+    """Analyse an uploaded MT4/MT5 chart screenshot with a vision model."""
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="AI chart analysis is not configured. Add OPENAI_API_KEY to the Render environment variables."
+        )
+
+    allowed_types = {
+        "image/png": "png",
+        "image/jpeg": "jpeg",
+        "image/webp": "webp",
+        "image/gif": "gif"
+    }
+    content_type = (chart.content_type or "").lower()
+    if content_type not in allowed_types:
+        raise HTTPException(status_code=415, detail="Upload a PNG, JPG, WEBP or GIF chart screenshot.")
+    image_bytes = await chart.read()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="The uploaded image is empty.")
+    if len(image_bytes) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Chart image must be 8 MB or smaller.")
+
+    data_url = "data:" + content_type + ";base64," + base64.b64encode(image_bytes).decode("ascii")
+    prompt = f"""
+You are Pip Dominion AI, a cautious technical chart analyst. Analyse this screenshot from {platform or 'MT5'}.
+User-supplied instrument: {symbol or 'read from chart if visible'}.
+User-supplied timeframe: {timeframe or 'read from chart if visible'}.
+
+Read the chart only from visible evidence. Do not invent prices, candles, indicators, or hidden context.
+Return ONLY one valid JSON object with these keys:
+{{
+ "instrument": "string or Unknown",
+ "timeframe": "string or Unknown",
+ "decision": "BUY, SELL, or NO TRADE",
+ "entry_method": "Order Block, Fair Value Gap, Supply Zone, Demand Zone, or None",
+ "entry": "exact visible price or price zone as string, otherwise Not reliably readable",
+ "stop_loss": "price as string or Not reliably readable",
+ "take_profit_1": "price as string or Not reliably readable",
+ "take_profit_2": "price as string or Not reliably readable",
+ "take_profit_3": "price as string or Not reliably readable",
+ "risk_reward": "string",
+ "estimated_win_rate": null,
+ "win_rate_label": "Uncalibrated analytical estimate",
+ "confidence": "Low, Medium, or High",
+ "reason": ["short evidence-based reasons"],
+ "market_structure": "short description",
+ "liquidity_context": "short description",
+ "invalidation": "what would invalidate the setup",
+ "warnings": ["limitations or chart details that cannot be read"]
+}}
+
+Rules:
+- Only propose a trade if the screenshot clearly supports a valid setup using exactly one of: Order Block, Fair Value Gap, Supply Zone, Demand Zone. Otherwise decision must be NO TRADE and entry_method None.
+- Do not force a trade. If price scale, instrument, candles, timeframe, or levels are unreadable, say so and prefer NO TRADE.
+- When a setup is valid, provide entry, stop loss and three take-profit levels. Targets should be consistent with approximately 1:2, 1:3 and 1:4 risk/reward where price scale permits. If exact levels cannot be read, state that they are estimates and explain why.
+- estimated_win_rate must be null unless the chart contains sufficient visible evidence to justify a rough heuristic range. Never present it as a statistically proven or backtested win probability. If a number is given, it must be a conservative range string such as "52-58% (heuristic, not backtested)" and warnings must say it is not a measured win rate. Never claim guaranteed accuracy.
+- Keep the reason concise and specific to the visible chart.
+- No financial advice claims and no guaranteed outcomes.
+"""
+    try:
+        from openai import OpenAI
+        client = OpenAI(api_key=api_key, timeout=60.0, max_retries=1)
+        response = client.responses.create(
+            model=os.getenv("OPENAI_VISION_MODEL", "gpt-4.1-mini"),
+            input=[{
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": prompt},
+                    {"type": "input_image", "image_url": data_url, "detail": "high"}
+                ]
+            }]
+        )
+        raw_text = (response.output_text or "").strip()
+        if raw_text.startswith("```"):
+            raw_text = re.sub(r"^\`\`\`(?:json)?\\s*|\\s*\`\`\`$", "", raw_text, flags=re.IGNORECASE)
+        result = json.loads(raw_text)
+        if not isinstance(result, dict):
+            raise ValueError("AI response was not a JSON object")
+        required = ["decision", "entry_method", "entry", "stop_loss", "take_profit_1", "take_profit_2", "take_profit_3", "reason"]
+        if any(key not in result for key in required):
+            raise ValueError("AI response is missing required trade-analysis fields")
+        if result.get("decision") not in ("BUY", "SELL", "NO TRADE"):
+            result["decision"] = "NO TRADE"
+        if result["decision"] == "NO TRADE":
+            result["entry_method"] = "None"
+        result["provider"] = "Pip Dominion AI Vision"
+        result["platform"] = platform or "MT5"
+        result["disclaimer"] = "Screenshot-based technical analysis only. Any win-rate figure is an uncalibrated heuristic, not a backtested probability or guarantee. Verify every level on your broker's live chart."
+        return result
+    except HTTPException:
+        raise
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=502, detail="The AI returned an unreadable analysis. Please retry with a clearer chart screenshot.")
+    except Exception as error:
+        message = str(error)
+        if "authentication" in message.lower() or "api key" in message.lower():
+            raise HTTPException(status_code=503, detail="OpenAI API authentication failed. Check OPENAI_API_KEY in Render.")
+        raise HTTPException(status_code=502, detail="AI chart analysis failed. Check the Render logs and try again.")
