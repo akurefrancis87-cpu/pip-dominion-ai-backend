@@ -12,7 +12,7 @@ import asyncio
 import websockets
 from urllib.parse import urlencode
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -36,6 +36,11 @@ BARS_CACHE = {}
 BARS_CACHE_TTL_SECONDS = 60
 QUOTE_CACHE = {}
 QUOTE_CACHE_TTL_SECONDS = 3
+
+# XOOMAR economic calendar cache. Keep polling low and reuse provider ETags.
+ECONOMIC_CALENDAR_CACHE = {}
+ECONOMIC_CALENDAR_CACHE_TTL_SECONDS = 300
+XOOMAR_CALENDAR_URL = "https://xoomar.com/api/markets/calendar"
 
 MARKETS = {
     "forex": "forex",
@@ -393,6 +398,101 @@ def market_bars(market: str, symbol: str, interval: str = "5m", limit: int = 300
         raise
     except Exception as error:
         raise HTTPException(status_code=502, detail="Unable to retrieve historical candles from SiftingIO")
+
+
+@app.get("/api/calendar/us")
+def us_economic_calendar(from_date: str = "", to_date: str = ""):
+    """Return selected high-impact US releases from XOOMAR without exposing its API key."""
+    try:
+        today = datetime.now(timezone.utc).date()
+        start_date = datetime.strptime(from_date, "%Y-%m-%d").date() if from_date else today - timedelta(days=7)
+        end_date = datetime.strptime(to_date, "%Y-%m-%d").date() if to_date else today + timedelta(days=30)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Dates must use YYYY-MM-DD format.")
+
+    if end_date < start_date:
+        raise HTTPException(status_code=400, detail="The end date must be on or after the start date.")
+    if (end_date - start_date).days > 185:
+        raise HTTPException(status_code=400, detail="Calendar date range cannot exceed 6 months.")
+
+    cache_key = (start_date.isoformat(), end_date.isoformat())
+    cached = ECONOMIC_CALENDAR_CACHE.get(cache_key)
+    now_monotonic = time.monotonic()
+    if cached and now_monotonic - cached["stored_at"] < ECONOMIC_CALENDAR_CACHE_TTL_SECONDS:
+        return cached["payload"]
+
+    params = urlencode({
+        "from": start_date.isoformat(),
+        "to": end_date.isoformat(),
+        "importance": "high"
+    })
+    headers = {"Accept": "application/json", "User-Agent": "PipDominionAI/1.0"}
+    api_key = os.getenv("XOOMAR_API_KEY")
+    if api_key:
+        headers["X-API-Key"] = api_key
+    if cached and cached.get("etag"):
+        headers["If-None-Match"] = cached["etag"]
+
+    request = urllib.request.Request(XOOMAR_CALENDAR_URL + "?" + params, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            raw = response.read().decode("utf-8")
+            provider_data = json.loads(raw)
+            etag = response.headers.get("ETag")
+    except urllib.error.HTTPError as error:
+        if error.code == 304 and cached:
+            cached["stored_at"] = time.monotonic()
+            return cached["payload"]
+        detail = error.read().decode("utf-8", errors="replace")[:300]
+        status_code = error.code if error.code in (400, 401, 403, 404, 429) else 502
+        raise HTTPException(status_code=status_code, detail="XOOMAR calendar request failed: " + (detail or str(error.code)))
+    except Exception:
+        logger.exception("XOOMAR calendar request failed")
+        raise HTTPException(status_code=502, detail="Unable to retrieve the US economic calendar from XOOMAR.")
+
+    if not isinstance(provider_data, dict) or not isinstance(provider_data.get("data"), list):
+        raise HTTPException(status_code=502, detail="XOOMAR returned an unexpected calendar response.")
+
+    relevant_terms = ("cpi", "consumer price", "ppi", "producer price", "nonfarm payroll",
+                      "employment situation", "fomc", "federal funds rate")
+    events = []
+    for item in provider_data["data"]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("eventName") or "")
+        lowered = name.lower()
+        if not any(term in lowered for term in relevant_terms):
+            continue
+        events.append({
+            "source": item.get("source"),
+            "eventName": name,
+            "importance": item.get("importance"),
+            "scheduledAt": item.get("scheduledAt"),
+            "periodLabel": item.get("periodLabel"),
+            "previous": item.get("previous"),
+            "forecast": item.get("forecast"),
+            "actual": item.get("actual"),
+            "unit": item.get("unit"),
+            "canonicalUrl": item.get("canonicalUrl")
+        })
+
+    payload = {
+        "provider": "XOOMAR",
+        "updatedAt": provider_data.get("updatedAt"),
+        "nextReleaseAt": provider_data.get("nextReleaseAt"),
+        "sourceAttribution": (provider_data.get("meta") or {}).get("sourceAttribution"),
+        "attribution": provider_data.get("attribution"),
+        "forecastAvailability": "XOOMAR does not publish consensus forecasts; forecast values are unavailable.",
+        "data": events
+    }
+    if len(ECONOMIC_CALENDAR_CACHE) > 40:
+        ECONOMIC_CALENDAR_CACHE.clear()
+    ECONOMIC_CALENDAR_CACHE[cache_key] = {
+        "stored_at": time.monotonic(),
+        "etag": etag,
+        "payload": payload
+    }
+    return payload
 
 
 @app.get("/api/market/analyze/{market}/{symbol}")
