@@ -579,13 +579,79 @@ def analyze_market(market: str, symbol: str, interval: str = "15m"):
         }
         break
 
+    # Multi-swing structure map: use confirmed pivots and chronological closes,
+    # rather than comparing only the latest candle with a fixed 20-candle range.
+    swing_left = 3
+    swing_right = 3
+    pivots = []
+    for pivot_index in range(swing_left, len(candles) - swing_right):
+        window = candles[pivot_index-swing_left:pivot_index+swing_right+1]
+        pivot = candles[pivot_index]
+        is_swing_high = all(pivot["high"] >= item["high"] for j, item in enumerate(window) if j != swing_left)
+        is_swing_low = all(pivot["low"] <= item["low"] for j, item in enumerate(window) if j != swing_left)
+        if is_swing_high:
+            pivots.append({"kind":"high","index":pivot_index,"time":pivot["time"],"price":pivot["high"]})
+        if is_swing_low:
+            pivots.append({"kind":"low","index":pivot_index,"time":pivot["time"],"price":pivot["low"]})
+    pivots.sort(key=lambda item: item["index"])
+
+    structure_events = []
+    active_high = None
+    active_low = None
+    structure_trend = "unknown"
+    broken_high_indices = set()
+    broken_low_indices = set()
+    pivot_cursor = 0
+    for candle_index, candle in enumerate(candles):
+        while pivot_cursor < len(pivots) and pivots[pivot_cursor]["index"] + swing_right < candle_index:
+            pivot = pivots[pivot_cursor]
+            if pivot["kind"] == "high":
+                active_high = pivot
+            else:
+                active_low = pivot
+            pivot_cursor += 1
+        if active_high and active_high["index"] not in broken_high_indices and candle_index > active_high["index"] + swing_right and candle["close"] > active_high["price"]:
+            event_type = "CHOCH bullish" if structure_trend == "bearish" else "BOS bullish"
+            structure_events.append({"type":event_type,"direction":"bullish","level":round(active_high["price"],8),"pivot_time":active_high["time"],"break_time":candle["time"],"break_index":candle_index})
+            broken_high_indices.add(active_high["index"])
+            structure_trend = "bullish"
+        if active_low and active_low["index"] not in broken_low_indices and candle_index > active_low["index"] + swing_right and candle["close"] < active_low["price"]:
+            event_type = "CHOCH bearish" if structure_trend == "bullish" else "BOS bearish"
+            structure_events.append({"type":event_type,"direction":"bearish","level":round(active_low["price"],8),"pivot_time":active_low["time"],"break_time":candle["time"],"break_index":candle_index})
+            broken_low_indices.add(active_low["index"])
+            structure_trend = "bearish"
+
+    structure_events = structure_events[-8:]
+    last_pivot_high = next((p for p in reversed(pivots) if p["kind"] == "high" and p["index"] not in broken_high_indices), None)
+    last_pivot_low = next((p for p in reversed(pivots) if p["kind"] == "low" and p["index"] not in broken_low_indices), None)
+    latest_close = last["close"]
+    near_tolerance = max(atr * 0.6, abs(latest_close) * 0.00005)
+    watch_levels = []
+    for pivot in (last_pivot_high, last_pivot_low):
+        if pivot:
+            distance = abs(latest_close - pivot["price"])
+            watch_levels.append({
+                "kind":pivot["kind"],"level":round(pivot["price"],8),"pivot_time":pivot["time"],
+                "distance":round(distance,8),"near":distance <= near_tolerance,
+                "wick_tested": (last["high"] >= pivot["price"] if pivot["kind"] == "high" else last["low"] <= pivot["price"]),
+                "close_confirmed": (latest_close > pivot["price"] if pivot["kind"] == "high" else latest_close < pivot["price"])
+            })
+    structure_map = {
+        "method":"confirmed 3-left/3-right swing pivots with candle-close breaks",
+        "trend_state":structure_trend,
+        "swing_points":[{"kind":p["kind"],"time":p["time"],"price":round(p["price"],8)} for p in pivots[-12:]],
+        "events":structure_events,
+        "watch_levels":watch_levels,
+        "note":"A wick test is not a confirmed break. Recent swing points are confirmed only after the right-side candles close."
+    }
+
     return {
         "provider": "Pip Dominion rule-based SMC engine",
         "market": market.lower(), "symbol": symbol.upper(), "interval": interval,
         "direction": direction, "structure": structure, "liquidity": sweep,
         "fair_value_gap": fvg, "order_block": order_block,
         "demand_zone": demand_zone, "supply_zone": supply_zone,
-        "latest_price": last["close"], "setup": setup,
+        "latest_price": last["close"], "setup": setup, "structure_map": structure_map,
         "disclaimer": "Rule-based technical output, not a guaranteed signal. Confirm zones and execution conditions before trading."
     }
 
