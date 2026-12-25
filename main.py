@@ -37,7 +37,10 @@ SIFTING_BASE_URL = "https://api.sifting.io"
 BARS_CACHE = {}
 BARS_CACHE_TTL_SECONDS = 60
 QUOTE_CACHE = {}
-QUOTE_CACHE_TTL_SECONDS = 3
+QUOTE_CACHE_TTL_SECONDS = 20
+QUOTE_LAST_GOOD = {}
+SIFTING_QUOTE_COOLDOWN_UNTIL = 0.0
+SIFTING_QUOTE_COOLDOWN_SECONDS = 30
 
 # XOOMAR economic calendar cache. Keep polling low and reuse provider ETags.
 ECONOMIC_CALENDAR_CACHE = {}
@@ -152,6 +155,21 @@ def market_quote(market: str, symbol: str):
     if cached_quote and now_monotonic - cached_quote["stored_at"] < QUOTE_CACHE_TTL_SECONDS:
         return cached_quote["payload"]
 
+    # During a provider rate-limit cooldown, serve the last known quote instead
+    # of repeatedly hitting SiftingIO. Mark it stale so the UI can disclose this.
+    if now_monotonic < SIFTING_QUOTE_COOLDOWN_UNTIL:
+        last_good = QUOTE_LAST_GOOD.get(cache_key)
+        if last_good:
+            stale_payload = dict(last_good)
+            stale_payload["data_stale"] = True
+            stale_payload["note"] = "Showing the last available quote while SiftingIO rate limits requests."
+            return stale_payload
+        raise HTTPException(
+            status_code=429,
+            detail="SiftingIO rate limit cooldown is active. Please retry shortly.",
+            headers={"Retry-After": str(max(1, int(SIFTING_QUOTE_COOLDOWN_UNTIL - now_monotonic)))}
+        )
+
     url = (
         f"{SIFTING_BASE_URL}/v1/last/quote/"
         f"{MARKETS[market]}/{symbol}"
@@ -192,12 +210,27 @@ def market_quote(market: str, symbol: str):
         if len(QUOTE_CACHE) > 500:
             QUOTE_CACHE.clear()
         QUOTE_CACHE[cache_key] = {"stored_at": time.monotonic(), "payload": payload}
+        QUOTE_LAST_GOOD[cache_key] = payload
         return payload
 
     except HTTPException:
         raise
 
     except urllib.error.HTTPError as error:
+        if error.code == 429:
+            global SIFTING_QUOTE_COOLDOWN_UNTIL
+            SIFTING_QUOTE_COOLDOWN_UNTIL = time.monotonic() + SIFTING_QUOTE_COOLDOWN_SECONDS
+            last_good = QUOTE_LAST_GOOD.get(cache_key)
+            if last_good:
+                stale_payload = dict(last_good)
+                stale_payload["data_stale"] = True
+                stale_payload["note"] = "SiftingIO rate limit reached; showing the last available quote."
+                return stale_payload
+            raise HTTPException(
+                status_code=429,
+                detail="SiftingIO rate limit reached. The backend will pause quote requests briefly.",
+                headers={"Retry-After": str(SIFTING_QUOTE_COOLDOWN_SECONDS)}
+            )
         raise HTTPException(
             status_code=502,
             detail=f"SiftingIO request failed with HTTP {error.code}"
