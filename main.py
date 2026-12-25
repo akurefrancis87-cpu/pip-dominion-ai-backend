@@ -125,6 +125,7 @@ def mt5_auth_check(user: dict = Depends(get_current_supabase_user)):
 
 @app.get("/api/market/quote/{market}/{symbol}")
 def market_quote(market: str, symbol: str):
+    global SIFTING_QUOTE_COOLDOWN_UNTIL
 
     api_key = os.getenv("SIFTING_API_KEY")
 
@@ -218,7 +219,6 @@ def market_quote(market: str, symbol: str):
 
     except urllib.error.HTTPError as error:
         if error.code == 429:
-            global SIFTING_QUOTE_COOLDOWN_UNTIL
             SIFTING_QUOTE_COOLDOWN_UNTIL = time.monotonic() + SIFTING_QUOTE_COOLDOWN_SECONDS
             last_good = QUOTE_LAST_GOOD.get(cache_key)
             if last_good:
