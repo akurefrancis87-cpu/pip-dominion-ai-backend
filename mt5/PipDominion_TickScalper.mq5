@@ -188,7 +188,8 @@ void RefreshDailyRisk()
 
 bool ReadIndicators(const int index, double &atr, double &fast, double &slow)
 {
-   double a[2], f[2], s[2];
+   double a[], f[], s[];
+   ArrayResize(a, 2); ArrayResize(f, 2); ArrayResize(s, 2);
    ArraySetAsSeries(a, true);
    ArraySetAsSeries(f, true);
    ArraySetAsSeries(s, true);
@@ -282,6 +283,12 @@ void EvaluateSymbol(const int index, const bool enabled)
 
 int OnInit()
 {
+   for(int i=0; i<2; i++)
+   {
+      states[i].atrHandle = INVALID_HANDLE;
+      states[i].fastHandle = INVALID_HANDLE;
+      states[i].slowHandle = INVALID_HANDLE;
+   }
    if(InpRiskPercent <= 0 || InpRiskPercent > 1.0 ||
       InpMaxLot <= 0 || InpATRStopMultiple <= 0 || InpRewardRisk <= 0)
    {
@@ -300,6 +307,14 @@ int OnInit()
    Print("Pip Dominion Tick Scalper loaded. New entries are DISABLED by default. ",
          "Run Strategy Tester/demo first; enable InpAllowNewEntries only after review.");
    return INIT_SUCCEEDED;
+}
+
+void OnTick()
+{
+   // React to incoming chart ticks; the timer also services the second symbol.
+   RefreshDailyRisk();
+   EvaluateSymbol(0, InpTradeGold);
+   EvaluateSymbol(1, InpTradeBitcoin);
 }
 
 void OnTimer()
