@@ -13,7 +13,8 @@ import websockets
 from urllib.parse import urlencode
 
 from datetime import datetime, timezone, timedelta
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File, Form
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File, Form, Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 
 logger = logging.getLogger("pip_dominion_ai")
@@ -62,6 +63,60 @@ def home():
 @app.get("/health")
 def health():
     return {"status": "healthy"}
+
+
+# Supabase access-token verification for customer-specific MT5 endpoints.
+supabase_bearer = HTTPBearer(auto_error=False)
+
+
+def get_current_supabase_user(
+    credentials: HTTPAuthorizationCredentials = Depends(supabase_bearer)
+):
+    supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
+    supabase_anon_key = os.getenv("SUPABASE_ANON_KEY", "")
+
+    if not supabase_url or not supabase_anon_key:
+        raise HTTPException(status_code=503, detail="Supabase authentication is not configured on the backend.")
+
+    if not credentials or credentials.scheme.lower() != "bearer":
+        raise HTTPException(status_code=401, detail="A valid Pip Dominion login session is required.")
+
+    try:
+        response = httpx.get(
+            supabase_url + "/auth/v1/user",
+            headers={
+                "apikey": supabase_anon_key,
+                "Authorization": "Bearer " + credentials.credentials,
+                "Accept": "application/json"
+            },
+            timeout=10.0
+        )
+    except httpx.RequestError:
+        logger.exception("Supabase token verification request failed")
+        raise HTTPException(status_code=502, detail="Unable to verify the login session with Supabase.")
+
+    if response.status_code != 200:
+        raise HTTPException(status_code=401, detail="Your login session is invalid or expired. Please sign in again.")
+
+    try:
+        user = response.json()
+    except ValueError:
+        raise HTTPException(status_code=502, detail="Supabase returned an invalid authentication response.")
+
+    if not isinstance(user, dict) or not user.get("id"):
+        raise HTTPException(status_code=401, detail="Supabase did not return a valid customer identity.")
+
+    return {"id": user["id"], "email": user.get("email")}
+
+
+@app.get("/api/mt5/auth-check")
+def mt5_auth_check(user: dict = Depends(get_current_supabase_user)):
+    """Confirm the caller has a valid Supabase customer session."""
+    return {
+        "authenticated": True,
+        "user_id": user["id"],
+        "email": user.get("email")
+    }
 
 
 @app.get("/api/market/quote/{market}/{symbol}")
