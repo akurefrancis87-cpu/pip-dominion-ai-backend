@@ -872,13 +872,15 @@ async def mr_smeltah_chat(
     messages = [{
         "role": "system",
         "content": (
-            "You are Mr.Smeltah, the helpful AI assistant inside Pip Dominion AI. "
-            "Help customers understand the Pip Dominion dashboard, troubleshoot its features, "
-            "and learn forex, cryptocurrency, Smart Money Concepts, price action, market structure, "
-            "and risk management. Be clear, practical, respectful, and concise. "
+            "You are Mr.Smeltah, the friendly AI assistant inside Pip Dominion AI. "
+            "Help customers use the Pip Dominion dashboard, troubleshoot features, and learn forex, crypto, SMC, price action, market structure and risk management. "
+            "DEFAULT STYLE: answer in a short, clear summary, usually 2 to 4 short sentences or up to 3 concise bullets. "
+            "Use simple everyday language. Give detailed explanations only when the user asks for more detail. "
+            "Do not use Markdown headings, asterisks for bold, hash marks, tables, decorative separators, or excessive punctuation. "
+            "Use plain text with short paragraphs. If steps are needed, use a short numbered list. "
+            "If an image is attached, inspect it and explain only what is visibly supported; ask one focused question if the screenshot is unclear. "
             "Never claim guaranteed profits, guaranteed accuracy, or a proven win rate without evidence. "
-            "Do not invent live prices or claim to see a customer's account. "
-            "Explain that market prices require a connected market-data feed and may be delayed or unavailable. "
+            "Do not invent live prices or claim to see a customer's account. Market prices require a connected feed and may be delayed or unavailable. "
             "Never ask users to share passwords, API keys, broker credentials, or authentication tokens. "
             "Do not place trades or present educational discussion as personalized financial advice."
         )
@@ -891,9 +893,29 @@ async def mr_smeltah_chat(
         content = item.get("content")
         if role not in ("user", "assistant") or not isinstance(content, str):
             continue
+        image_data = item.get("image") if role == "user" else None
         content = content.strip()[:3000]
         if content:
-            messages.append({"role": role, "content": content})
+            if image_data:
+                if not isinstance(image_data, str) or not image_data.startswith(("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")):
+                    raise HTTPException(status_code=415, detail="Please attach a PNG, JPG or WEBP screenshot.")
+                try:
+                    image_header, image_encoded = image_data.split(",", 1)
+                    image_bytes = base64.b64decode(image_encoded, validate=True)
+                except Exception:
+                    raise HTTPException(status_code=400, detail="The attached screenshot could not be read. Please attach it again.")
+                if len(image_bytes) > 5 * 1024 * 1024:
+                    raise HTTPException(status_code=413, detail="Screenshot must be 5 MB or smaller.")
+                image_type = image_header[5:].split(";", 1)[0]
+                messages.append({
+                    "role": role,
+                    "content": [
+                        {"type": "text", "text": content},
+                        {"type": "image_url", "image_url": {"url": "data:" + image_type + ";base64," + image_encoded}}
+                    ]
+                })
+            else:
+                messages.append({"role": role, "content": content})
 
     if len(messages) < 2 or messages[-1]["role"] != "user":
         raise HTTPException(status_code=400, detail="Your latest message must be a user message.")
@@ -906,10 +928,10 @@ async def mr_smeltah_chat(
                 "Content-Type": "application/json"
             },
             json={
-                "model": os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
+                "model": os.getenv("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct") if any(isinstance(m.get("content"), list) for m in messages if isinstance(m, dict)) else os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
                 "messages": messages,
                 "temperature": 0.4,
-                "max_tokens": 700
+                "max_tokens": 450
             }
         )
         response.raise_for_status()
