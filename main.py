@@ -852,3 +852,84 @@ Rules:
             raise HTTPException(status_code=503, detail="OpenAI API authentication failed. Check OPENAI_API_KEY in Render.")
         logger.exception("AI chart analysis failed (%s): %s", type(error).__name__, message[:1000])
         raise HTTPException(status_code=502, detail=f"AI chart analysis failed ({type(error).__name__}). Check the Render logs for the detailed cause.")
+
+@app.post("/api/chat/mr-smeltah")
+async def mr_smeltah_chat(
+    payload: dict,
+    user: dict = Depends(get_current_supabase_user)
+):
+    """Authenticated Pip Dominion customer chat powered by Groq."""
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="Mr.Smeltah is not configured yet. Please contact support.")
+
+    incoming = payload.get("messages", [])
+    if not isinstance(incoming, list) or not incoming:
+        raise HTTPException(status_code=400, detail="Send at least one message.")
+    if len(incoming) > 12:
+        incoming = incoming[-12:]
+
+    messages = [{
+        "role": "system",
+        "content": (
+            "You are Mr.Smeltah, the helpful AI assistant inside Pip Dominion AI. "
+            "Help customers understand the Pip Dominion dashboard, troubleshoot its features, "
+            "and learn forex, cryptocurrency, Smart Money Concepts, price action, market structure, "
+            "and risk management. Be clear, practical, respectful, and concise. "
+            "Never claim guaranteed profits, guaranteed accuracy, or a proven win rate without evidence. "
+            "Do not invent live prices or claim to see a customer's account. "
+            "Explain that market prices require a connected market-data feed and may be delayed or unavailable. "
+            "Never ask users to share passwords, API keys, broker credentials, or authentication tokens. "
+            "Do not place trades or present educational discussion as personalized financial advice."
+        )
+    }]
+
+    for item in incoming:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        content = item.get("content")
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            continue
+        content = content.strip()[:3000]
+        if content:
+            messages.append({"role": role, "content": content})
+
+    if len(messages) < 2 or messages[-1]["role"] != "user":
+        raise HTTPException(status_code=400, detail="Your latest message must be a user message.")
+
+    try:
+        response = await httpx.AsyncClient(timeout=45.0).post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={
+                "Authorization": "Bearer " + api_key,
+                "Content-Type": "application/json"
+            },
+            json={
+                "model": os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
+                "messages": messages,
+                "temperature": 0.4,
+                "max_tokens": 700
+            }
+        )
+        response.raise_for_status()
+        result = response.json()
+        answer = result["choices"][0]["message"]["content"].strip()
+        if not answer:
+            raise ValueError("Empty model response")
+        return {"assistant": "Mr.Smeltah", "reply": answer, "provider": "Groq"}
+    except httpx.HTTPStatusError as error:
+        status = error.response.status_code
+        logger.warning("Mr.Smeltah provider returned HTTP %s", status)
+        if status == 429:
+            raise HTTPException(status_code=429, detail="Mr.Smeltah is busy or the free AI usage limit has been reached. Please try again later.")
+        if status in (401, 403):
+            raise HTTPException(status_code=503, detail="Mr.Smeltah's AI connection needs attention. Please contact support.")
+        raise HTTPException(status_code=502, detail="Mr.Smeltah could not reach the AI service. Please try again.")
+    except (KeyError, IndexError, TypeError, ValueError):
+        logger.exception("Mr.Smeltah received an invalid AI response")
+        raise HTTPException(status_code=502, detail="Mr.Smeltah received an unreadable response. Please try again.")
+    except httpx.RequestError:
+        logger.exception("Mr.Smeltah request failed")
+        raise HTTPException(status_code=502, detail="Mr.Smeltah could not connect to the AI service. Please try again.")
+
