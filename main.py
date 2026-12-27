@@ -928,7 +928,7 @@ async def mr_smeltah_chat(
                 "Content-Type": "application/json"
             },
             json={
-                "model": os.getenv("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct") if any(isinstance(m.get("content"), list) for m in messages if isinstance(m, dict)) else os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
+                "model": os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b") if any(isinstance(m.get("content"), list) for m in messages if isinstance(m, dict)) else os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
                 "messages": messages,
                 "temperature": 0.4,
                 "max_tokens": 450
