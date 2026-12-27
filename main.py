@@ -167,11 +167,16 @@ def require_subscription_admin(user):
 
 @app.get("/api/subscriptions/plans")
 def subscription_plans():
-    return supabase_admin_request(
+    plans = supabase_admin_request(
         "GET",
         "subscription_plans",
         params={"select": "code,name,monthly_price_usd,annual_price_usd,trial_days,is_active", "is_active": "eq.true", "order": "monthly_price_usd.asc"}
     )
+    for plan in plans:
+        code = plan.get("code", "")
+        plan["daily_chart_upload_limit"] = SUBSCRIPTION_DAILY_CHART_LIMITS.get(code, 0)
+        plan["features"] = SUBSCRIPTION_PLAN_FEATURES.get(code, [])
+    return plans
 
 
 SUBSCRIPTION_DAILY_CHART_LIMITS = {
