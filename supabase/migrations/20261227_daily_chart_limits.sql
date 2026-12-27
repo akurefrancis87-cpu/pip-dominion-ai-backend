@@ -1,7 +1,7 @@
 -- Daily chart-analysis allowances for Pip Dominion AI subscriptions.
 create table if not exists public.subscription_daily_usage (
     user_id uuid not null references auth.users(id) on delete cascade,
-    usage_date date not null default (timezone('utc', now())::date),
+    usage_date date not null default (timezone('Africa/Kampala', now())::date),
     chart_uploads integer not null default 0 check (chart_uploads >= 0),
     updated_at timestamptz not null default now(),
     primary key (user_id, usage_date)
