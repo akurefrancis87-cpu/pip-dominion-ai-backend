@@ -174,6 +174,71 @@ def subscription_plans():
     )
 
 
+SUBSCRIPTION_DAILY_CHART_LIMITS = {
+    "starter": 3,
+    "advanced": 10,
+    "professional": 20,
+    "elite": 50,
+    "enterprise": 100,
+}
+
+SUBSCRIPTION_PLAN_FEATURES = {
+    "starter": ["First SiftingIO signal below the chart", "Market charts and watchlist", "Economic calendar", "Position-size calculator", "Trading journal", "Academy lessons 1-4", "3 chart analyses per day"],
+    "advanced": ["Everything in Starter", "Academy lessons 1-8", "Liquidity and order-block lessons", "Trading exercises", "10 chart analyses per day"],
+    "professional": ["Everything in Advanced", "Academy lessons 1-12", "Advanced SMC lessons", "AI chart-analysis access when enabled", "Advanced risk-management tools", "20 chart analyses per day"],
+    "elite": ["Everything in Professional", "All 18 core Academy lessons", "Exclusive strategy videos (coming soon)", "XAUUSD SMC masterclass (planned)", "50 chart analyses per day"],
+    "enterprise": ["Everything in Elite", "All 18 core Academy lessons", "Exclusive strategy videos (coming soon)", "Priority support", "100 chart analyses per day"],
+}
+
+
+def get_active_subscription_for_user(user_id):
+    rows = supabase_admin_request(
+        "GET", "customer_subscriptions",
+        params={"select": "id,plan_code,status,billing_period,current_period_end", "user_id": "eq." + user_id, "status": "eq.active", "order": "created_at.desc", "limit": "1"}
+    )
+    if not rows:
+        return None
+    return rows[0]
+
+
+@app.get("/api/subscriptions/usage")
+def subscription_chart_usage(user: dict = Depends(get_current_supabase_user)):
+    subscription = get_active_subscription_for_user(user["id"])
+    if not subscription:
+        return {"active_subscription": False, "plan_code": None, "daily_limit": 0, "used_today": 0, "remaining_today": 0}
+    plan_code = subscription.get("plan_code", "")
+    limit = SUBSCRIPTION_DAILY_CHART_LIMITS.get(plan_code)
+    if not limit:
+        raise HTTPException(status_code=403, detail="Your subscription plan does not have a chart-analysis allowance.")
+    rows = supabase_admin_request(
+        "GET", "subscription_daily_usage",
+        params={"select": "chart_uploads,usage_date", "user_id": "eq." + user["id"], "usage_date": "eq." + datetime.now(timezone.utc).date().isoformat(), "limit": "1"}
+    )
+    used = int(rows[0].get("chart_uploads", 0)) if rows else 0
+    return {"active_subscription": True, "plan_code": plan_code, "daily_limit": limit, "used_today": used, "remaining_today": max(0, limit-used)}
+
+
+@app.post("/api/subscriptions/consume-chart-upload")
+def consume_subscription_chart_upload(user: dict = Depends(get_current_supabase_user)):
+    subscription = get_active_subscription_for_user(user["id"])
+    if not subscription:
+        raise HTTPException(status_code=403, detail="An active Pip Dominion AI subscription is required to use chart analysis.")
+    plan_code = subscription.get("plan_code", "")
+    limit = SUBSCRIPTION_DAILY_CHART_LIMITS.get(plan_code)
+    if not limit:
+        raise HTTPException(status_code=403, detail="Your subscription plan does not have a chart-analysis allowance.")
+    result = supabase_admin_request(
+        "POST", "rpc/consume_subscription_chart_upload",
+        payload={"p_user_id": user["id"], "p_daily_limit": limit}
+    )
+    if not result:
+        raise HTTPException(status_code=502, detail="Could not confirm your daily chart-analysis allowance.")
+    usage = result[0] if isinstance(result, list) else result
+    if not usage.get("allowed"):
+        raise HTTPException(status_code=429, detail="You have reached today's chart-analysis limit. Your allowance resets at midnight UTC.")
+    return {"active_subscription": True, "plan_code": plan_code, "daily_limit": limit, "used_today": usage.get("used_today"), "remaining_today": usage.get("remaining"), "usage_date": usage.get("usage_date")}
+
+
 @app.get("/api/subscriptions/me")
 def my_subscription_data(user: dict = Depends(get_current_supabase_user)):
     subscriptions = supabase_admin_request(
