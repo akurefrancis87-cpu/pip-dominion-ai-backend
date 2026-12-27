@@ -126,7 +126,8 @@ def get_supabase_admin_headers():
         "apikey": service_key,
         "Authorization": "Bearer " + service_key,
         "Content-Type": "application/json",
-        "Accept": "application/json"
+        "Accept": "application/json",
+        "Prefer": "return=representation"
     }
 
 
