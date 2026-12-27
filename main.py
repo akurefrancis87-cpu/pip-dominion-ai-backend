@@ -113,6 +113,218 @@ def get_current_supabase_user(
     return {"id": user["id"], "email": user.get("email")}
 
 
+
+# Subscription billing: privileged database access stays on the backend only.
+def get_supabase_admin_headers():
+    service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not service_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Subscription services are not fully configured. Please contact Pip Dominion support."
+        )
+    return {
+        "apikey": service_key,
+        "Authorization": "Bearer " + service_key,
+        "Content-Type": "application/json",
+        "Accept": "application/json"
+    }
+
+
+def supabase_admin_request(method, table_path, params=None, payload=None):
+    supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
+    if not supabase_url:
+        raise HTTPException(status_code=503, detail="Supabase is not configured.")
+    try:
+        response = httpx.request(
+            method,
+            supabase_url + "/rest/v1/" + table_path,
+            headers=get_supabase_admin_headers(),
+            params=params,
+            json=payload,
+            timeout=15.0
+        )
+    except httpx.RequestError:
+        logger.exception("Supabase subscription database request failed")
+        raise HTTPException(status_code=502, detail="Could not reach the subscription database.")
+    if response.status_code >= 400:
+        logger.error("Supabase subscription request failed: HTTP %s %s", response.status_code, response.text[:500])
+        raise HTTPException(status_code=502, detail="The subscription database could not complete that request.")
+    if not response.content:
+        return []
+    try:
+        return response.json()
+    except ValueError:
+        raise HTTPException(status_code=502, detail="The subscription database returned an invalid response.")
+
+
+def require_subscription_admin(user):
+    configured_admin = os.getenv("ADMIN_EMAIL", "").strip().lower()
+    if not configured_admin or (user.get("email") or "").strip().lower() != configured_admin:
+        raise HTTPException(status_code=403, detail="Administrator access is required.")
+    return user
+
+
+@app.get("/api/subscriptions/plans")
+def subscription_plans():
+    return supabase_admin_request(
+        "GET",
+        "subscription_plans",
+        params={"select": "code,name,monthly_price_usd,annual_price_usd,trial_days,is_active", "is_active": "eq.true", "order": "monthly_price_usd.asc"}
+    )
+
+
+@app.get("/api/subscriptions/me")
+def my_subscription_data(user: dict = Depends(get_current_supabase_user)):
+    subscriptions = supabase_admin_request(
+        "GET",
+        "customer_subscriptions",
+        params={"select": "*", "user_id": "eq." + user["id"], "order": "created_at.desc", "limit": "10"}
+    )
+    payments = supabase_admin_request(
+        "GET",
+        "subscription_payments",
+        params={"select": "id,subscription_id,plan_code,billing_period,amount_usd,payment_method,status,transaction_reference,customer_note,admin_note,created_at,reviewed_at", "user_id": "eq." + user["id"], "order": "created_at.desc", "limit": "20"}
+    )
+    return {"subscriptions": subscriptions, "payments": payments}
+
+
+@app.post("/api/subscriptions/payment-requests")
+def create_subscription_payment_request(payload: dict, user: dict = Depends(get_current_supabase_user)):
+    plan_code = str(payload.get("plan_code", "")).strip().lower()
+    billing_period = str(payload.get("billing_period", "")).strip().lower()
+    payment_method = str(payload.get("payment_method", "")).strip().lower()
+    txid = str(payload.get("transaction_reference", "")).strip()
+    sender_wallet = str(payload.get("sender_wallet", "")).strip()
+    customer_note = str(payload.get("customer_note", "")).strip()
+
+    if not re.fullmatch(r"[a-z]{3,24}", plan_code):
+        raise HTTPException(status_code=400, detail="Choose a valid subscription plan.")
+    if billing_period not in ("monthly", "annual"):
+        raise HTTPException(status_code=400, detail="Billing period must be monthly or annual.")
+    if payment_method != "usdt_bep20":
+        raise HTTPException(status_code=400, detail="Only manual USDT on BNB Smart Chain (BEP20) is currently available.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,160}", txid):
+        raise HTTPException(status_code=400, detail="Enter the transaction ID (TXID) from your USDT BEP20 transfer.")
+    if len(sender_wallet) > 120 or len(customer_note) > 500:
+        raise HTTPException(status_code=400, detail="Payment details are too long.")
+
+    plans = supabase_admin_request(
+        "GET", "subscription_plans",
+        params={"select": "code,monthly_price_usd,annual_price_usd,trial_days,is_active", "code": "eq." + plan_code, "is_active": "eq.true", "limit": "1"}
+    )
+    if not plans:
+        raise HTTPException(status_code=400, detail="That subscription plan is unavailable.")
+    plan = plans[0]
+    amount = plan.get("monthly_price_usd") if billing_period == "monthly" else plan.get("annual_price_usd")
+    if amount is None:
+        raise HTTPException(status_code=400, detail="That billing option is unavailable.")
+
+    duplicate = supabase_admin_request(
+        "GET", "subscription_payments",
+        params={"select": "id,status", "transaction_reference": "eq." + txid, "limit": "1"}
+    )
+    if duplicate:
+        raise HTTPException(status_code=409, detail="That transaction ID has already been submitted.")
+
+    pending = supabase_admin_request(
+        "GET", "subscription_payments",
+        params={"select": "id", "user_id": "eq." + user["id"], "status": "eq.pending", "limit": "1"}
+    )
+    if pending:
+        raise HTTPException(status_code=409, detail="You already have a payment awaiting review. Please wait for the admin decision.")
+
+    subscription_rows = supabase_admin_request(
+        "POST", "customer_subscriptions",
+        params={"select": "*"},
+        payload=[{
+            "user_id": user["id"],
+            "plan_code": plan_code,
+            "billing_period": billing_period,
+            "status": "pending",
+            "payment_method": "usdt_bep20"
+        }]
+    )
+    if not subscription_rows:
+        raise HTTPException(status_code=502, detail="Could not create the subscription request.")
+    subscription = subscription_rows[0]
+
+    payment_rows = supabase_admin_request(
+        "POST", "subscription_payments",
+        params={"select": "id,status,amount_usd,plan_code,billing_period,created_at"},
+        payload=[{
+            "user_id": user["id"],
+            "subscription_id": subscription["id"],
+            "plan_code": plan_code,
+            "billing_period": billing_period,
+            "amount_usd": amount,
+            "payment_method": "usdt_bep20",
+            "status": "pending",
+            "transaction_reference": txid,
+            "sender_wallet": sender_wallet or None,
+            "customer_note": customer_note or None
+        }]
+    )
+    if not payment_rows:
+        # Best-effort cleanup so a failed payment insert does not leave a dangling pending subscription.
+        supabase_admin_request("DELETE", "customer_subscriptions", params={"id": "eq." + subscription["id"]})
+        raise HTTPException(status_code=502, detail="Could not save the payment request. Please retry.")
+    return {"message": "Payment submitted and awaiting manual approval.", "payment": payment_rows[0]}
+
+
+@app.get("/api/admin/subscription-payments")
+def admin_pending_subscription_payments(user: dict = Depends(get_current_supabase_user)):
+    require_subscription_admin(user)
+    return supabase_admin_request(
+        "GET", "subscription_payments",
+        params={"select": "*", "status": "eq.pending", "order": "created_at.asc", "limit": "100"}
+    )
+
+
+@app.post("/api/admin/subscription-payments/{payment_id}/review")
+def review_subscription_payment(payment_id: str, payload: dict, user: dict = Depends(get_current_supabase_user)):
+    require_subscription_admin(user)
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", payment_id):
+        raise HTTPException(status_code=400, detail="Invalid payment request ID.")
+    decision = str(payload.get("decision", "")).strip().lower()
+    admin_note = str(payload.get("admin_note", "")).strip()
+    if decision not in ("approve", "reject") or len(admin_note) > 500:
+        raise HTTPException(status_code=400, detail="Choose approve or reject and keep the note under 500 characters.")
+
+    rows = supabase_admin_request(
+        "GET", "subscription_payments",
+        params={"select": "*", "id": "eq." + payment_id, "status": "eq.pending", "limit": "1"}
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Pending payment request not found.")
+    payment = rows[0]
+    now = datetime.now(timezone.utc)
+    payment_status = "approved" if decision == "approve" else "rejected"
+    supabase_admin_request(
+        "PATCH", "subscription_payments",
+        params={"id": "eq." + payment_id, "status": "eq.pending"},
+        payload={"status": payment_status, "admin_note": admin_note or None, "reviewed_by": user.get("email"), "reviewed_at": now.isoformat()}
+    )
+
+    if payment.get("subscription_id"):
+        if decision == "approve":
+            duration_days = 365 if payment["billing_period"] == "annual" else 30
+            period_end = now + timedelta(days=duration_days)
+            subscription_update = {
+                "status": "active",
+                "current_period_start": now.isoformat(),
+                "current_period_end": period_end.isoformat(),
+                "updated_at": now.isoformat()
+            }
+        else:
+            subscription_update = {"status": "restricted", "updated_at": now.isoformat()}
+        supabase_admin_request(
+            "PATCH", "customer_subscriptions",
+            params={"id": "eq." + payment["subscription_id"], "user_id": "eq." + payment["user_id"]},
+            payload=subscription_update
+        )
+    return {"message": "Payment " + payment_status + ".", "payment_id": payment_id, "subscription_status": "active" if decision == "approve" else "restricted"}
+
+
 @app.get("/api/mt5/auth-check")
 def mt5_auth_check(user: dict = Depends(get_current_supabase_user)):
     """Confirm the caller has a valid Supabase customer session."""
