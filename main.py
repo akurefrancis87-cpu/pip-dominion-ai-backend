@@ -217,7 +217,7 @@ def subscription_chart_usage(user: dict = Depends(get_current_supabase_user)):
         raise HTTPException(status_code=403, detail="Your subscription plan does not have a chart-analysis allowance.")
     rows = supabase_admin_request(
         "GET", "subscription_daily_usage",
-        params={"select": "chart_uploads,usage_date", "user_id": "eq." + user["id"], "usage_date": "eq." + datetime.now(timezone.utc).date().isoformat(), "limit": "1"}
+        params={"select": "chart_uploads,usage_date", "user_id": "eq." + user["id"], "usage_date": "eq." + datetime.now(timezone(timedelta(hours=3))).date().isoformat(), "limit": "1"}
     )
     used = int(rows[0].get("chart_uploads", 0)) if rows else 0
     return {"active_subscription": True, "plan_code": plan_code, "daily_limit": limit, "used_today": used, "remaining_today": max(0, limit-used)}
