@@ -42,10 +42,10 @@ QUOTE_LAST_GOOD = {}
 SIFTING_QUOTE_COOLDOWN_UNTIL = 0.0
 SIFTING_QUOTE_COOLDOWN_SECONDS = 30
 
-# XOOMAR economic calendar cache. Keep polling low and reuse provider ETags.
+# ShowMyTrades public economic-calendar cache (15-minute provider refresh).
 ECONOMIC_CALENDAR_CACHE = {}
-ECONOMIC_CALENDAR_CACHE_TTL_SECONDS = 300
-XOOMAR_CALENDAR_URL = "https://xoomar.com/api/markets/calendar"
+ECONOMIC_CALENDAR_CACHE_TTL_SECONDS = 900
+SHOWMYTRADES_CALENDAR_URL = "https://showmytrades.com/api/public/calendar/v1"
 
 MARKETS = {
     "forex": "forex",
@@ -769,23 +769,23 @@ def market_bars(market: str, symbol: str, interval: str = "5m", limit: int = 300
     except HTTPException:
         raise
     except Exception as error:
-        raise HTTPException(status_code=502, detail="Unable to retrieve historical candles from SiftingIO")
-
-
+        raise HTTPException(status_code=502, detail="Unable to retrieve historical candles from S@app.get("/api/calendar")
 @app.get("/api/calendar/us")
 def us_economic_calendar(from_date: str = "", to_date: str = ""):
-    """Return selected high-impact US releases from XOOMAR without exposing its API key."""
+    """Return upcoming major-currency events from the free ShowMyTrades calendar."""
     try:
         today = datetime.now(timezone.utc).date()
-        start_date = datetime.strptime(from_date, "%Y-%m-%d").date() if from_date else today - timedelta(days=7)
+        start_date = datetime.strptime(from_date, "%Y-%m-%d").date() if from_date else today
         end_date = datetime.strptime(to_date, "%Y-%m-%d").date() if to_date else today + timedelta(days=30)
     except ValueError:
         raise HTTPException(status_code=400, detail="Dates must use YYYY-MM-DD format.")
 
     if end_date < start_date:
         raise HTTPException(status_code=400, detail="The end date must be on or after the start date.")
-    if (end_date - start_date).days > 185:
-        raise HTTPException(status_code=400, detail="Calendar date range cannot exceed 6 months.")
+    if end_date > today + timedelta(days=30):
+        raise HTTPException(status_code=400, detail="The free calendar supports events up to 30 days ahead.")
+    if (end_date - start_date).days > 37:
+        raise HTTPException(status_code=400, detail="Calendar date range cannot exceed 37 days.")
 
     cache_key = (start_date.isoformat(), end_date.isoformat())
     cached = ECONOMIC_CALENDAR_CACHE.get(cache_key)
@@ -793,75 +793,72 @@ def us_economic_calendar(from_date: str = "", to_date: str = ""):
     if cached and now_monotonic - cached["stored_at"] < ECONOMIC_CALENDAR_CACHE_TTL_SECONDS:
         return cached["payload"]
 
-    params = urlencode({
-        "from": start_date.isoformat(),
-        "to": end_date.isoformat(),
-        "importance": "high"
-    })
-    headers = {"Accept": "application/json", "User-Agent": "PipDominionAI/1.0"}
-    api_key = os.getenv("XOOMAR_API_KEY")
-    if api_key:
-        headers["X-API-Key"] = api_key
-    if cached and cached.get("etag"):
-        headers["If-None-Match"] = cached["etag"]
-
-    request = urllib.request.Request(XOOMAR_CALENDAR_URL + "?" + params, headers=headers)
+    days_ahead = max(1, min(30, (end_date - today).days))
+    params = urlencode({"impact": "all", "days": days_ahead})
+    request = urllib.request.Request(
+        SHOWMYTRADES_CALENDAR_URL + "?" + params,
+        headers={"Accept": "application/json", "User-Agent": "PipDominionAI/1.0"}
+    )
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
-            raw = response.read().decode("utf-8")
-            provider_data = json.loads(raw)
-            etag = response.headers.get("ETag")
+            provider_data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
-        if error.code == 304 and cached:
-            cached["stored_at"] = time.monotonic()
-            return cached["payload"]
         detail = error.read().decode("utf-8", errors="replace")[:300]
-        status_code = error.code if error.code in (400, 401, 403, 404, 429) else 502
-        raise HTTPException(status_code=status_code, detail="XOOMAR calendar request failed: " + (detail or str(error.code)))
+        status_code = error.code if error.code in (400, 429) else 502
+        raise HTTPException(
+            status_code=status_code,
+            detail="ShowMyTrades calendar request failed: " + (detail or str(error.code))
+        )
     except Exception:
-        logger.exception("XOOMAR calendar request failed")
-        raise HTTPException(status_code=502, detail="Unable to retrieve the US economic calendar from XOOMAR.")
+        logger.exception("ShowMyTrades calendar request failed")
+        raise HTTPException(status_code=502, detail="Unable to retrieve the economic calendar from ShowMyTrades.")
 
-    if not isinstance(provider_data, dict) or not isinstance(provider_data.get("data"), list):
-        raise HTTPException(status_code=502, detail="XOOMAR returned an unexpected calendar response.")
+    if not isinstance(provider_data, dict) or not isinstance(provider_data.get("events"), list):
+        raise HTTPException(status_code=502, detail="ShowMyTrades returned an unexpected calendar response.")
 
-    relevant_terms = ("cpi", "consumer price", "ppi", "producer price", "nonfarm payroll",
-                      "employment situation", "fomc", "federal funds rate")
     events = []
-    for item in provider_data["data"]:
+    for item in provider_data["events"]:
         if not isinstance(item, dict):
             continue
-        name = str(item.get("eventName") or "")
-        lowered = name.lower()
-        if not any(term in lowered for term in relevant_terms):
+        scheduled_at = item.get("time")
+        if not scheduled_at:
+            continue
+        try:
+            event_date = datetime.fromisoformat(str(scheduled_at).replace("Z", "+00:00")).date()
+        except ValueError:
+            continue
+        if event_date < start_date or event_date > end_date:
             continue
         events.append({
-            "source": item.get("source"),
-            "eventName": name,
-            "importance": item.get("importance"),
-            "scheduledAt": item.get("scheduledAt"),
-            "periodLabel": item.get("periodLabel"),
-            "previous": item.get("previous"),
-            "forecast": item.get("forecast"),
-            "actual": item.get("actual"),
-            "unit": item.get("unit"),
-            "canonicalUrl": item.get("canonicalUrl")
+            "eventName": item.get("title") or "Scheduled economic event",
+            "importance": item.get("impact") or "low",
+            "scheduledAt": scheduled_at,
+            "currency": item.get("currency") or "",
+            "periodLabel": item.get("period") or "",
+            "previous": item.get("previous") or None,
+            "forecast": item.get("forecast") or None,
+            "actual": item.get("actual") or None,
+            "unit": None,
+            "eventId": item.get("id"),
+            "status": item.get("status") or "scheduled",
+            "movedFrom": item.get("moved_from") or None,
+            "confidence": item.get("confidence") or None
         })
 
+    events.sort(key=lambda event: event["scheduledAt"])
     payload = {
-        "provider": "XOOMAR",
-        "updatedAt": provider_data.get("updatedAt"),
-        "nextReleaseAt": provider_data.get("nextReleaseAt"),
-        "sourceAttribution": (provider_data.get("meta") or {}).get("sourceAttribution"),
-        "attribution": provider_data.get("attribution"),
-        "forecastAvailability": "XOOMAR does not publish consensus forecasts; forecast values are unavailable.",
+        "provider": "ShowMyTrades",
+        "updatedAt": provider_data.get("generated_at"),
+        "serverTime": provider_data.get("server_time_iso"),
+        "sourceAttribution": "Economic calendar by ShowMyTrades",
+        "attributionUrl": "https://showmytrades.com/tools/economic-calendar",
+        "forecastAvailability": "Forecast, previous and actual values are shown when supplied by the data provider.",
         "data": events
     }
     if len(ECONOMIC_CALENDAR_CACHE) > 40:
         ECONOMIC_CALENDAR_CACHE.clear()
     ECONOMIC_CALENDAR_CACHE[cache_key] = {
         "stored_at": time.monotonic(),
-        "etag": etag,
         "payload": payload
     }
     return payload
