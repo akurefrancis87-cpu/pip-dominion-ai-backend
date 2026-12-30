@@ -1,6 +1,7 @@
  
 import os
 import httpx
+import hmac
 import logging
 import base64
 import json
@@ -402,78 +403,95 @@ def mt5_auth_check(user: dict = Depends(get_current_supabase_user)):
     return {
         "authenticated": True,
         "user_id": user["id"],
-        "email": user.get("email")
+        "email": user.get("emai# MQL5 desktop connector: the terminal pushes a read-only demo snapshot to this backend.
+# This is intentionally a single-owner pilot. Do not reuse for public multi-customer trading.
+MT5_LATEST_SNAPSHOT = None
+MT5_SNAPSHOT_RECEIVED_AT = 0.0
+MT5_SNAPSHOT_MAX_AGE_SECONDS = 20
+
+
+def _require_mt5_owner(user: dict):
+    owner_email = os.getenv("MT5_OWNER_EMAIL", "").strip().lower()
+    if not owner_email or (user.get("email") or "").strip().lower() != owner_email:
+        raise HTTPException(status_code=403, detail="This MT5 demo connection is not assigned to this Pip Dominion account.")
+    return user
+
+
+def _get_fresh_mt5_snapshot():
+    if MT5_LATEST_SNAPSHOT is None or time.time() - MT5_SNAPSHOT_RECEIVED_AT > MT5_SNAPSHOT_MAX_AGE_SECONDS:
+        raise HTTPException(status_code=503, detail="The MT5 desktop connector is offline or its data is stale.")
+    return MT5_LATEST_SNAPSHOT
+
+
+@app.post("/api/mt5/agent/snapshot")
+def receive_mt5_agent_snapshot(
+    payload: dict,
+    authorization: str = Header(default=""),
+):
+    """Accept a signed-by-secret snapshot from the local MQL5 Expert Advisor."""
+    global MT5_LATEST_SNAPSHOT, MT5_SNAPSHOT_RECEIVED_AT
+    expected_token = os.getenv("MT5_AGENT_TOKEN", "").strip()
+    if not expected_token or not hmac.compare_digest(authorization, "Bearer " + expected_token):
+        raise HTTPException(status_code=401, detail="Unauthorized MT5 connector.")
+    account = payload.get("account")
+    quote = payload.get("quote")
+    positions = payload.get("positions")
+    if not isinstance(account, dict) or not isinstance(quote, dict) or not isinstance(positions, list):
+        raise HTTPException(status_code=400, detail="Malformed MT5 snapshot.")
+    if account.get("server") != "PUPrime-Demo" or account.get("demo") is not True:
+        raise HTTPException(status_code=403, detail="Only the PUPrime-Demo account is permitted.")
+    if quote.get("symbol") != "XAUUSD":
+        raise HTTPException(status_code=400, detail="Connector is restricted to XAUUSD.")
+    try:
+        bid, ask = float(quote.get("bid")), float(quote.get("ask"))
+        balance, equity = float(account.get("balance")), float(account.get("equity"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid account or quote values.")
+    if bid <= 0 or ask <= 0 or ask < bid or balance < 0 or equity < 0:
+        raise HTTPException(status_code=400, detail="Invalid market or account values.")
+    if len(positions) > 5 or any(not isinstance(p, dict) or p.get("symbol") != "XAUUSD" for p in positions):
+        raise HTTPException(status_code=403, detail="Only up to five XAUUSD positions are permitted.")
+    MT5_LATEST_SNAPSHOT = {
+        "account": account,
+        "quote": quote,
+        "positions": positions,
     }
-
-
-def _mt5_bridge_request(path: str):
-    """Server-side only bridge request; browser never receives the bridge secret."""
-    bridge_url = os.getenv("MT5_BRIDGE_URL", "").strip().rstrip("/")
-    bridge_key = os.getenv("MT5_BRIDGE_API_KEY", "").strip()
-    if not bridge_url or not bridge_key:
-        raise HTTPException(status_code=503, detail="Demo execution service is not configured yet.")
-    if not bridge_url.startswith("https://"):
-        raise HTTPException(status_code=503, detail="Demo execution service must use HTTPS.")
-    try:
-        response = httpx.get(
-            bridge_url + path,
-            headers={"Authorization": "Bearer " + bridge_key, "Accept": "application/json"},
-            timeout=8.0
-        )
-    except httpx.RequestError:
-        logger.exception("MT5 demo bridge request failed")
-        raise HTTPException(status_code=503, detail="Demo execution service is unreachable.")
-    if response.status_code != 200:
-        raise HTTPException(status_code=503, detail="Demo execution service did not verify successfully.")
-    try:
-        return response.json()
-    except ValueError:
-        raise HTTPException(status_code=502, detail="Demo execution service returned invalid data.")
+    MT5_SNAPSHOT_RECEIVED_AT = time.time()
+    return {"accepted": True, "received_at": datetime.now(timezone.utc).isoformat(), "trading_enabled": False}
 
 
 @app.get("/api/mt5/connection/status")
 def mt5_connection_status(user: dict = Depends(get_current_supabase_user)):
-    """Check actual demo bridge health; never expose bridge credentials."""
-    bridge_configured = bool(os.getenv("MT5_BRIDGE_URL", "").strip() and os.getenv("MT5_BRIDGE_API_KEY", "").strip())
-    result = {
+    _require_mt5_owner(user)
+    configured = bool(os.getenv("MT5_AGENT_TOKEN", "").strip() and os.getenv("MT5_OWNER_EMAIL", "").strip())
+    fresh = MT5_LATEST_SNAPSHOT is not None and time.time() - MT5_SNAPSHOT_RECEIVED_AT <= MT5_SNAPSHOT_MAX_AGE_SECONDS
+    account = MT5_LATEST_SNAPSHOT.get("account", {}) if fresh else {}
+    connected = bool(fresh and account.get("server") == "PUPrime-Demo" and account.get("demo") is True)
+    return {
         "authenticated": True,
         "broker": "PU Prime",
         "broker_server": "PUPrime-Demo",
         "account_type": "MT5 Prime Demo",
         "trading_symbol": "XAUUSD",
-        "bridge_configured": bridge_configured,
-        "terminal_connected": False,
+        "bridge_configured": configured,
+        "terminal_connected": connected,
         "trading_enabled": False,
         "mode": "demo",
-        "message": "Demo execution service is not configured. Account and trading controls remain locked."
+        "message": "MQL5 demo connector is reporting fresh account data." if connected else
+                   "Waiting for a fresh, verified PUPrime-Demo snapshot from the desktop connector."
     }
-    if not bridge_configured:
-        return result
-    try:
-        health = _mt5_bridge_request("/health")
-        result["terminal_connected"] = bool(health.get("ready")) and health.get("mode") == "demo"
-        result["trading_enabled"] = False
-        result["message"] = (
-            "Demo terminal health verified. Account and quote checks are still required."
-            if result["terminal_connected"] else
-            "Demo execution service is configured, but its terminal is not ready."
-        )
-    except HTTPException as exc:
-        result["message"] = exc.detail
-    return result
 
 
 @app.get("/api/mt5/demo/account")
 def mt5_demo_account(user: dict = Depends(get_current_supabase_user)):
-    account = _mt5_bridge_request("/api/account")
-    if account.get("server") != "PUPrime-Demo" or account.get("demo") is not True:
-        raise HTTPException(status_code=403, detail="Only the configured PU Prime demo account is permitted.")
-    return account
+    _require_mt5_owner(user)
+    return _get_fresh_mt5_snapshot()["account"]
 
 
 @app.get("/api/mt5/demo/quote")
 def mt5_demo_quote(user: dict = Depends(get_current_supabase_user)):
-    quote = _mt5_bridge_request("/api/quote/XAUUSD")
+    _require_mt5_owner(user)
+    quote = _get_fresh_mt5_snapshot()["quote"]
     if quote.get("symbol") != "XAUUSD" or not quote.get("bid") or not quote.get("ask"):
         raise HTTPException(status_code=503, detail="A valid XAUUSD broker quote is not available.")
     return quote
@@ -481,10 +499,12 @@ def mt5_demo_quote(user: dict = Depends(get_current_supabase_user)):
 
 @app.get("/api/mt5/demo/positions")
 def mt5_demo_positions(user: dict = Depends(get_current_supabase_user)):
-    positions = _mt5_bridge_request("/api/positions")
-    if not isinstance(positions, list) or any(p.get("symbol") != "XAUUSD" for p in positions):
-        raise HTTPException(status_code=502, detail="Unexpected position data; demo controls remain locked.")
+    _require_mt5_owner(user)
+    positions = _get_fresh_mt5_snapshot()["positions"]
     return {"positions": positions, "count": len(positions), "maximum": 5}
+
+
+imum": 5}
 
 
 @app.get("/api/market/quote/{market}/{symbol}")
