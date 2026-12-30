@@ -503,10 +503,6 @@ def mt5_demo_positions(user: dict = Depends(get_current_supabase_user)):
     positions = _get_fresh_mt5_snapshot()["positions"]
     return {"positions": positions, "count": len(positions), "maximum": 5}
 
-
-imum": 5}
-
-
 @app.get("/api/market/quote/{market}/{symbol}")
 def market_quote(market: str, symbol: str):
     global SIFTING_QUOTE_COOLDOWN_UNTIL
