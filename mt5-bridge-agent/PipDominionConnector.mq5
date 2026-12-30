@@ -82,8 +82,8 @@ bool SendSnapshot()
       long type = PositionGetInteger(POSITION_TYPE);
       string side = (type == POSITION_TYPE_BUY ? "BUY" : "SELL");
       positionsJson += StringFormat(
-         "{\"ticket\":\"%I64u\",\"symbol\":\"%s\",\"side\":\"%s\",\"volume\":%.2f,\"price_open\":%s,\"price_current\":%s,\"sl\":%s,\"tp\":%s,\"profit\":%s}",
-         ticket, JsonEscape(symbol), side,
+         "{\"ticket\":\"%I64u\",\"symbol\":\"%s\",\"type\":%d,\"side\":\"%s\",\"volume\":%.2f,\"price_open\":%s,\"price_current\":%s,\"sl\":%s,\"tp\":%s,\"profit\":%s}",
+         ticket, JsonEscape(symbol), (int)type, side,
          PositionGetDouble(POSITION_VOLUME),
          DoubleToString(PositionGetDouble(POSITION_PRICE_OPEN), digits),
          DoubleToString(PositionGetDouble(POSITION_PRICE_CURRENT), digits),
