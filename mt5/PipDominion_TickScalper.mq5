@@ -23,7 +23,7 @@ input int    InpFastEMA           = 8;
 input int    InpSlowEMA           = 21;
 input int    InpATRPeriod         = 14;
 input int    InpCooldownSeconds   = 45;
-input int    InpMaxPositionsTotal = 1;         // XAUUSD only
+input int    InpMaxPositionsTotal = 5;         // Maximum concurrent XAUUSD positions
 input double InpDailyLossLimitPct = 3.0;       // Stop opening trades after daily equity loss
 input double InpBasketTakeProfit  = 1.00;      // Account-currency profit per symbol; 0 disables
 input ulong  InpMagic             = 26122501;
@@ -231,7 +231,7 @@ void EvaluateSymbol(const int index, const bool enabled)
 
    if(!InpAllowNewEntries || dailyStop) return;
    if(TimeCurrent() - states[index].lastEntry < InpCooldownSeconds) return;
-   if(CountOurPositions() >= InpMaxPositionsTotal || HasOurPosition(symbol)) return;
+   if(CountOurPositions() >= InpMaxPositionsTotal) return;
    if(!VolumeConfirmed(symbol)) return;
    if(MathAbs(movement) < atr * InpMinTickMoveATR) return;
 
