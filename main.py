@@ -15,7 +15,7 @@ import websockets
 from urllib.parse import urlencode
 
 from datetime import datetime, timezone, timedelta
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File, Form, Depends
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File, Form, Depends, Header
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -403,7 +403,11 @@ def mt5_auth_check(user: dict = Depends(get_current_supabase_user)):
     return {
         "authenticated": True,
         "user_id": user["id"],
-        "email": user.get("emai# MQL5 desktop connector: the terminal pushes a read-only demo snapshot to this backend.
+        "email": user.get("email"),
+    }
+
+
+# MQL5 desktop connector: the terminal pushes a read-only demo snapshot to this backend.
 # This is intentionally a single-owner pilot. Do not reuse for public multi-customer trading.
 MT5_LATEST_SNAPSHOT = None
 MT5_SNAPSHOT_RECEIVED_AT = 0.0
