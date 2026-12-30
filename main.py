@@ -406,6 +406,30 @@ def mt5_auth_check(user: dict = Depends(get_current_supabase_user)):
     }
 
 
+@app.get("/api/mt5/connection/status")
+def mt5_connection_status(user: dict = Depends(get_current_supabase_user)):
+    """Return safe MT5 bridge readiness without accepting or exposing broker credentials."""
+    bridge_url = os.getenv("MT5_BRIDGE_URL", "").strip()
+    bridge_key = os.getenv("MT5_BRIDGE_API_KEY", "").strip()
+    bridge_configured = bool(bridge_url and bridge_key)
+    return {
+        "authenticated": True,
+        "broker": "PU Prime",
+        "broker_server": "PUPrime-Demo",
+        "account_type": "MT5 Prime Demo",
+        "trading_symbol": "XAUUSD",
+        "bridge_configured": bridge_configured,
+        "terminal_connected": False,
+        "trading_enabled": False,
+        "mode": "demo",
+        "message": (
+            "Bridge credentials are configured; terminal health check is still required."
+            if bridge_configured else
+            "Secure MT5 bridge is not configured yet. No broker credentials have been collected."
+        )
+    }
+
+
 @app.get("/api/market/quote/{market}/{symbol}")
 def market_quote(market: str, symbol: str):
     global SIFTING_QUOTE_COOLDOWN_UNTIL
