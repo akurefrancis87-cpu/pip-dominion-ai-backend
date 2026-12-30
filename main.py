@@ -870,7 +870,11 @@ def market_bars(market: str, symbol: str, interval: str = "5m", limit: int = 300
     except HTTPException:
         raise
     except Exception as error:
-        raise HTTPException(status_code=502, detail="Unable to retrieve historical candles from S@app.get("/api/calendar")
+        logger.exception("Historical candles request failed")
+        raise HTTPException(status_code=502, detail="Unable to retrieve historical candles from SiftingIO.")
+
+
+@app.get("/api/calendar")
 @app.get("/api/calendar/us")
 def us_economic_calendar(from_date: str = "", to_date: str = ""):
     """Return upcoming major-currency events from the free ShowMyTrades calendar."""
