@@ -1,6 +1,6 @@
 //+------------------------------------------------------------------+
 //| Pip Dominion AI - read-only MT5 demo connector                    |
-//| Sends account, XAUUSD quote and XAUUSD positions to Pip Dominion. |
+//| Sends account, broker XAUUSD.p quote and mapped XAUUSD positions. |
 //| No order functions are present. Trading cannot be enabled here.   |
 //+------------------------------------------------------------------+
 #property strict
@@ -9,7 +9,7 @@
 
 input string InpBackendURL = "https://pip-dominion-ai-backend.onrender.com";
 input string InpAgentToken = "PASTE_THE_PRIVATE_MT5_AGENT_TOKEN_HERE";
-input string InpSymbol = "XAUUSD";
+input string InpSymbol = "XAUUSD.p";
 input int    InpPollSeconds = 5;
 
 string JsonEscape(const string value)
@@ -39,14 +39,14 @@ bool SendSnapshot()
 
    if(!SymbolSelect(InpSymbol, true))
    {
-      Print("Pip Dominion: XAUUSD is not available in Market Watch.");
+      Print("Pip Dominion: ", InpSymbol, " is not available in Market Watch.");
       return false;
    }
 
    MqlTick tick;
    if(!SymbolInfoTick(InpSymbol, tick) || tick.bid <= 0 || tick.ask <= 0 || tick.ask < tick.bid)
    {
-      Print("Pip Dominion: waiting for a valid XAUUSD broker tick.");
+      Print("Pip Dominion: waiting for a valid ", InpSymbol, " broker tick.");
       return false;
    }
 
@@ -72,7 +72,7 @@ bool SendSnapshot()
       string symbol = PositionGetString(POSITION_SYMBOL);
       if(symbol != InpSymbol)
       {
-         Print("Pip Dominion: snapshot blocked because a non-XAUUSD position is open.");
+         Print("Pip Dominion: snapshot blocked because a position outside ", InpSymbol, " is open.");
          return false;
       }
 
@@ -82,7 +82,7 @@ bool SendSnapshot()
       long type = PositionGetInteger(POSITION_TYPE);
       string side = (type == POSITION_TYPE_BUY ? "BUY" : "SELL");
       positionsJson += StringFormat(
-         "{\"ticket\":\"%I64u\",\"symbol\":\"%s\",\"type\":%d,\"side\":\"%s\",\"volume\":%.2f,\"price_open\":%s,\"price_current\":%s,\"sl\":%s,\"tp\":%s,\"profit\":%s}",
+         "{\"ticket\":\"%I64u\",\"symbol\":\"XAUUSD\",\"broker_symbol\":\"%s\",\"type\":%d,\"side\":\"%s\",\"volume\":%.2f,\"price_open\":%s,\"price_current\":%s,\"sl\":%s,\"tp\":%s,\"profit\":%s}",
          ticket, JsonEscape(symbol), (int)type, side,
          PositionGetDouble(POSITION_VOLUME),
          DoubleToString(PositionGetDouble(POSITION_PRICE_OPEN), digits),
@@ -156,7 +156,7 @@ int OnInit()
 
    if(!SymbolSelect(InpSymbol, true))
    {
-      Print("Pip Dominion: XAUUSD symbol selection failed.");
+      Print("Pip Dominion: ", InpSymbol, " symbol selection failed.");
       return INIT_FAILED;
    }
 
