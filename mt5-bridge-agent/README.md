@@ -1,57 +1,50 @@
-# Pip Dominion MT5 Bridge Agent (initial scaffold)
+# Pip Dominion AI — MT5 desktop connector
 
-This agent is intended to run on a **Windows VPS** beside the official PU Prime MetaTrader 5 terminal. The existing Render backend runs on Linux and cannot host the MT5 desktop terminal itself.
+This folder contains the **read-only MQL5 Expert Advisor** used to report the user's PU Prime demo account to the Pip Dominion AI dashboard.
 
-## Current safety state
+## Current capability and safety
 
-- Trading is disabled unless `ENABLE_TRADING=true`; keep it `false` during setup and verification.
-- The service only accepts the configured `PUPrime-Demo` server and checks that the account server name contains `demo`.
-- Only XAUUSD is exposed for quotes, positions, and orders.
-- The order endpoint caps volume at 0.05 lots and blocks new entries after five open XAUUSD positions.
-- All routes require a bearer API key.
-- This is a development scaffold, not production-ready. It has not yet been run against a live MT5 terminal or connected to the Pip Dominion backend.
+- Sends account login identifier, server, balance, equity, margin and leverage.
+- Sends the broker's live XAUUSD bid/ask quote and open XAUUSD positions.
+- Posts snapshots every 5 seconds to the Pip Dominion backend over HTTPS.
+- Accepts only the exact `PUPrime-Demo` server and a demo account.
+- Rejects non-XAUUSD positions and more than five open positions.
+- Contains **no order submission, modification or close functions**. Automated trading remains disabled.
+- Dashboard API access is restricted to the email configured in backend environment variable `MT5_OWNER_EMAIL`.
+- The connector token is checked by the backend and must never be committed to GitHub or shared in chat.
 
-## Prerequisites
+This is a single-owner demo integration scaffold. It is not a production multi-customer execution system and has not yet been compiled or tested against the user's installed PU Prime terminal. Do not enable automated trading on the basis of this connector.
 
-1. Windows 10/11 or Windows Server VPS.
-2. Official PU Prime MT5 terminal installed and signed in to the user's **demo** account.
-3. Python 3.11 (64-bit).
+## One-time setup
 
-## Local preparation on the Windows host
+1. Open the official PU Prime MT5 desktop application and sign in to the `PUPrime-Demo` account.
+2. In MT5, open **File → Open Data Folder**.
+3. Open `MQL5\Experts` inside that folder.
+4. Copy `PipDominionConnector.mq5` there.
+5. Open MetaEditor from MT5, open the copied file, and compile it. The file should appear under Expert Advisors.
+6. In MT5, open **Tools → Options → Expert Advisors** and allow WebRequest for:
+   `https://pip-dominion-ai-backend.onrender.com`
+7. Attach the connector to an XAUUSD chart. Enable Algo Trading only if required for the EA to run; this connector has no trade execution code.
+8. In the EA input settings, enter the private token configured in Render. Do not send that token to ChatGPT or commit it to GitHub.
 
-Open PowerShell in this folder:
+After the one-time setup, keep the desktop terminal running and connected. The user can monitor account data from Pip Dominion AI and independently view trades on the PU Prime phone app.
 
-```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-Copy-Item .env.example .env
-```
+## Required Render environment variables
 
-Edit `.env` on the VPS only. Set a long random API key and the demo account credentials there. Never send the trading password or API key in ChatGPT, commit them to GitHub, or put them in frontend JavaScript. Restrict inbound network access and put HTTPS/TLS in front of the service before connecting the hosted backend.
+Configure these privately in the Render backend service:
 
-Run for local testing only:
+- `MT5_AGENT_TOKEN`: a long random secret. Use the exact same value in the EA input `InpAgentToken`.
+- `MT5_OWNER_EMAIL`: the email address used to sign in to the Pip Dominion AI dashboard.
 
-```powershell
-uvicorn bridge_agent:app --host 127.0.0.1 --port 8787
-```
+The old `MT5_BRIDGE_URL` and `MT5_BRIDGE_API_KEY` Python-agent variables are not used by this MQL5 connector path.
 
-The API is intentionally not bound to a public interface by this example command. Do not expose port 8787 directly to the internet.
+## Verification sequence
 
-## Endpoints
+1. Backend deploys with the two environment variables.
+2. EA compiles without errors.
+3. MT5 accepts the backend URL in its WebRequest allow-list.
+4. EA logs a successful HTTP 200 snapshot delivery.
+5. Pip Dominion dashboard reports a connected demo terminal and shows the account balance, equity, broker XAUUSD bid/ask and open positions.
+6. Compare the figures with the PU Prime account. Keep all trading controls locked.
 
-- `GET /health`
-- `GET /api/account`
-- `GET /api/quote/XAUUSD`
-- `GET /api/positions`
-- `POST /api/demo/order` (locked by default)
-
-Every request must include `Authorization: Bearer <PIPDOMINION_BRIDGE_API_KEY>`.
-
-## Still required before dashboard integration
-
-- Run and test on a Windows VPS with the PU Prime demo terminal.
-- Add HTTPS reverse proxy, firewall allow-listing, secret rotation, request logging without credentials, and service supervision.
-- Add backend-to-agent authentication and a backend proxy route; do not let the browser call this agent directly.
-- Verify account identity, balance/equity, XAUUSD bid/ask freshness, positions, and a deliberately small demo order before enabling bot controls.
-- Add idempotency, order reconciliation, risk limits and safe shutdown handling before any automated strategy is enabled.
+A successful source commit is not proof of a live connection. Verify each stage before considering the integration operational.
