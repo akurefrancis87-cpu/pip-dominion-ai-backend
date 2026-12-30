@@ -1,18 +1,16 @@
 //+------------------------------------------------------------------+
-//| Pip Dominion AI - Tick Scalper (Independent Mode)                 |
+//| Pip Dominion AI - XAUUSD MT5 Demo Engine                 |
 //| Initial demo-first research build. Not a profit guarantee.        |
 //+------------------------------------------------------------------+
 #property strict
 #property version   "0.10"
-#property description "Independent M1 tick-momentum scalper for XAUUSD and BTCUSD."
+#property description "MT5 broker-feed M1 tick-momentum demo engine for XAUUSD only."
 
 #include <Trade/Trade.mqh>
 CTrade trade;
 
 input string InpGoldSymbol       = "XAUUSD";   // Broker symbol; edit for suffixes, e.g. XAUUSDm
-input string InpBitcoinSymbol    = "BTCUSD";   // Broker symbol; edit for suffixes, e.g. BTCUSD.a
 input bool   InpTradeGold        = true;
-input bool   InpTradeBitcoin     = true;
 input ENUM_TIMEFRAMES InpSignalTF = PERIOD_M1;
 input double InpRiskPercent      = 0.25;       // Risk per trade (% of equity)
 input double InpMaxLot           = 0.10;       // Hard lot cap
@@ -25,7 +23,7 @@ input int    InpFastEMA           = 8;
 input int    InpSlowEMA           = 21;
 input int    InpATRPeriod         = 14;
 input int    InpCooldownSeconds   = 45;
-input int    InpMaxPositionsTotal = 2;         // Across this EA's symbols
+input int    InpMaxPositionsTotal = 1;         // XAUUSD only
 input double InpDailyLossLimitPct = 3.0;       // Stop opening trades after daily equity loss
 input double InpBasketTakeProfit  = 1.00;      // Account-currency profit per symbol; 0 disables
 input ulong  InpMagic             = 26122501;
@@ -42,7 +40,7 @@ struct SymbolState
    datetime lastEntry;
 };
 
-SymbolState states[2];
+SymbolState states[1];
 double dayStartEquity = 0.0;
 int dayOfYear = -1;
 bool dailyStop = false;
@@ -283,7 +281,7 @@ void EvaluateSymbol(const int index, const bool enabled)
 
 int OnInit()
 {
-   for(int i=0; i<2; i++)
+   for(int i=0; i<1; i++)
    {
       states[i].atrHandle = INVALID_HANDLE;
       states[i].fastHandle = INVALID_HANDLE;
@@ -297,7 +295,6 @@ int OnInit()
    }
    bool ok = true;
    if(InpTradeGold) ok = InitSymbol(0, InpGoldSymbol) && ok;
-   if(InpTradeBitcoin) ok = InitSymbol(1, InpBitcoinSymbol) && ok;
    if(!ok) return INIT_FAILED;
 
    trade.SetExpertMagicNumber(InpMagic);
@@ -305,16 +302,15 @@ int OnInit()
    RefreshDailyRisk();
    EventSetTimer(1);
    Print("Pip Dominion Tick Scalper loaded. New entries are DISABLED by default. ",
-         "Run Strategy Tester/demo first; enable InpAllowNewEntries only after review.");
+         "XAUUSD broker-feed trial. New entries remain disabled until explicitly enabled.");
    return INIT_SUCCEEDED;
 }
 
 void OnTick()
 {
-   // React to incoming chart ticks; the timer also services the second symbol.
+   // React to incoming XAUUSD broker ticks.
    RefreshDailyRisk();
    EvaluateSymbol(0, InpTradeGold);
-   EvaluateSymbol(1, InpTradeBitcoin);
 }
 
 void OnTimer()
