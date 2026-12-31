@@ -113,13 +113,13 @@ bool SendSnapshot()
       (long)tick.time_msc, positionsJson
    );
 
-   char data[];
+   uchar data[];
    int copied = StringToCharArray(payload, data, 0, WHOLE_ARRAY, CP_UTF8);
    if(copied <= 1)
       return false;
    ArrayResize(data, copied - 1);
 
-   char response[];
+   uchar response[];
    string responseHeaders;
    string headers = "Content-Type: application/json\r\nAuthorization: Bearer " + InpAgentToken + "\r\n";
    string url = InpBackendURL + "/api/mt5/agent/snapshot";
