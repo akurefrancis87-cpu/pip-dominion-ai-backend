@@ -134,7 +134,13 @@ bool SendSnapshot()
    }
 
    if(status == -1)
-      Print("Pip Dominion: WebRequest failed. Check MT5 allowed URL list and internet. Error=", GetLastError());
+   {
+      int errorCode = GetLastError();
+      if(errorCode == 4014)
+         Print("Pip Dominion: WebRequest is not permitted in this execution context. Check the diagnostics above: program_type must be 1 (Expert Advisor), strategy_tester must be false, and this terminal instance must allow the backend host.");
+      else
+         Print("Pip Dominion: WebRequest failed. Error=", errorCode, ". Check terminal connectivity and backend host.");
+   }
    else
       Print("Pip Dominion: backend rejected snapshot. HTTP=", status, " response=", CharArrayToString(response));
    return false;
@@ -157,6 +163,16 @@ int OnInit()
    if(!SymbolSelect(InpSymbol, true))
    {
       Print("Pip Dominion: ", InpSymbol, " symbol selection failed.");
+      return INIT_FAILED;
+   }
+
+   int programType = (int)MQLInfoInteger(MQL_PROGRAM_TYPE);
+   bool isTester = (bool)MQLInfoInteger(MQL_TESTER);
+   PrintFormat("Pip Dominion diagnostics: program_type=%d (PROGRAM_EXPERT=1), strategy_tester=%s, backend=%s",
+               programType, (isTester ? "true" : "false"), InpBackendURL);
+   if(programType != PROGRAM_EXPERT || isTester)
+   {
+      Print("Pip Dominion: WebRequest requires this file to run as a normal Expert Advisor on a live chart, not as an indicator or in Strategy Tester.");
       return INIT_FAILED;
    }
 
