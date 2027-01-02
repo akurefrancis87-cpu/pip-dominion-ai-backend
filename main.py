@@ -1,5 +1,6 @@
  
 import os
+import html
 import httpx
 import hmac
 import logging
