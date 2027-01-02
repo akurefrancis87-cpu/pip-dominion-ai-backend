@@ -1110,6 +1110,10 @@ def xauusd_news_brief():
             raw_prediction = (ai_response.output_text or "").strip()
             if raw_prediction.startswith("```"):
                 raw_prediction = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_prediction, flags=re.IGNORECASE)
+            # Some model responses wrap valid JSON in a short explanation; extract the JSON object safely.
+            json_match = re.search(r"\{.*\}", raw_prediction, flags=re.DOTALL)
+            if json_match:
+                raw_prediction = json_match.group(0)
             parsed = json.loads(raw_prediction)
             if isinstance(parsed, dict) and parsed.get("direction") in ("BULLISH", "BEARISH", "MIXED", "WAIT"):
                 confidence = parsed.get("confidence_percent")
