@@ -993,9 +993,9 @@ def xauusd_news_brief():
             "limit": 8
         },
         {
-            "query": "Upcoming US high impact economic releases CPI PPI nonfarm payrolls NFP FOMC Federal Reserve calendar previous consensus forecast actual",
+            "query": f"Official US economic release calendar {next_week_window} Bureau of Labor Statistics Employment Situation Nonfarm Payrolls NFP CPI PPI Federal Reserve FOMC scheduled date previous consensus forecast",
             "sources": ["web"],
-            "limit": 6
+            "limit": 8
         },
         {
             "query": "Latest gold XAUUSD news US dollar Treasury yields Federal Reserve inflation employment geopolitical developments",
@@ -1086,18 +1086,19 @@ def xauusd_news_brief():
             for item in deduplicated[:12]
         ]
         prompt = (
-            "You are Mr. Smeltah, a concise XAUUSD news-impact analyst. Assess only the likely short-term directional impact "
-            "of the supplied external news on spot gold (XAUUSD). Do not give a trade entry or technical chart analysis. "
-            f"Also identify next week's high-impact US events for the date window {next_week_window}. "
-            "Return JSON only with keys direction (BULLISH, BEARISH, MIXED, or WAIT), confidence_percent (integer 50-85 or null), "
-            "summary (one short sentence, maximum 25 words), basis (maximum 20 words), status (ready or insufficient_evidence), "
-            "and next_week_events (array of at most 8 objects with event, date, time, impact, previous, consensus, actual, gold_impact). "
-            "Include only events whose date and high impact status are supported by supplied evidence; do not guess dates or times. "
-            "For missing previous, consensus or actual values use null. Mark actual as null when not yet released. "
-            "Sort events by date and show high-impact events only. Keep gold_impact to one short phrase. "
-            "Confidence is analytical confidence in directional news bias, NOT probability of profit and NOT expected percentage price move. "
-            "Use WAIT and null when sources are weak, stale, contradictory, or insufficient. Never invent facts or economic figures. "
-            "Do not treat search snippets as confirmed official releases. News evidence: " + json.dumps(compact_results, ensure_ascii=False)
+            "You are Mr. Smeltah, a concise XAUUSD economic-news assistant. Do not provide technical chart analysis or trade entries. "
+            f"Find next week's high-impact US economic releases between {next_week_start.isoformat()} and {next_week_end.isoformat()}. "
+            "Prioritize official BLS, BEA and Federal Reserve release schedules when supplied evidence identifies them. "
+            "Return JSON only: direction (BULLISH, BEARISH, MIXED, WAIT), confidence_percent (integer 50-85 or null), "
+            "summary (one sentence, max 18 words), basis (max 12 words), status (ready or insufficient_evidence), "
+            "next_week_events (array max 6; each object: event,date,time,impact,previous,consensus,actual,gold_impact). "
+            "Include each clearly evidenced high-impact US release in the date window even if some figures are unavailable. "
+            "Do not omit a clearly identified event merely because its forecast is not published. Use null for unknown figures and times. "
+            "Only use dates/times supported by supplied results. Never guess previous, consensus or actual figures. "
+            "For pending releases actual must be null. Sort by date. gold_impact must be one brief conditional sentence: stronger-than-forecast data may support USD and pressure gold; weaker data may support gold. "
+            "Do not claim a definite gold direction from an unreleased event. Use WAIT unless current evidence supports an overall directional bias. "
+            "Confidence is analytical confidence, not probability of profit or expected price movement. Never invent facts. "
+            "Evidence (search results; snippets are leads, not official confirmation): " + json.dumps(compact_results, ensure_ascii=False)
         )
         try:
             from openai import OpenAI
