@@ -980,7 +980,7 @@ def xauusd_news_brief():
     now = datetime.now(timezone.utc)
     cache_key = ("xauusd-firecrawl-research", now.date().isoformat())
     cached = ECONOMIC_CALENDAR_CACHE.get(cache_key)
-    if cached and time.monotonic() - cached["stored_at"] < 3600:
+    if cached and time.monotonic() - cached["stored_at"] < 21600:
         return cached["payload"]
 
     searches = [
