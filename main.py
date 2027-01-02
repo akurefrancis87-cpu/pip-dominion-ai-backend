@@ -980,7 +980,7 @@ def xauusd_news_brief():
     now = datetime.now(timezone.utc)
     cache_key = ("xauusd-firecrawl-research", now.date().isoformat())
     cached = ECONOMIC_CALENDAR_CACHE.get(cache_key)
-    if cached and time.monotonic() - cached["stored_at"] < 21600:
+    if cached and time.monotonic() - cached["stored_at"] < 900:
         return cached["payload"]
 
     searches = [
@@ -1059,6 +1059,65 @@ def xauusd_news_brief():
         seen_urls.add(normalized_url)
         deduplicated.append(item)
 
+    prediction = {
+        "direction": "WAIT",
+        "confidence_percent": None,
+        "summary": "A reliable gold-impact prediction is not available yet.",
+        "basis": "Awaiting sufficient verified news evidence.",
+        "status": "unavailable"
+    }
+    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if openai_key and deduplicated:
+        compact_results = [
+            {
+                "title": item["title"],
+                "description": item["description"],
+                "source": item["source"],
+                "published_at": item["published_at"]
+            }
+            for item in deduplicated[:12]
+        ]
+        prompt = (
+            "You are Mr. Smeltah, a concise XAUUSD news-impact analyst. Assess only the likely short-term directional impact "
+            "of the supplied external news on spot gold (XAUUSD). Do not give a trade entry or technical chart analysis. "
+            "Return JSON only with keys direction (BULLISH, BEARISH, MIXED, or WAIT), confidence_percent (integer 50-85 or null), "
+            "summary (one short sentence, maximum 25 words), basis (maximum 20 words), status (ready or insufficient_evidence). "
+            "Confidence is analytical confidence in the directional news bias, NOT a probability of profit and NOT an expected percentage price move. "
+            "Use WAIT and null when sources are weak, stale, contradictory, or insufficient. Never invent facts or economic figures. "
+            "Do not treat search snippets as confirmed official releases. News evidence: " + json.dumps(compact_results, ensure_ascii=False)
+        )
+        try:
+            from openai import OpenAI
+            client = OpenAI(api_key=openai_key, timeout=35.0, max_retries=1)
+            ai_response = client.responses.create(
+                model=os.getenv("OPENAI_NEWS_MODEL", "gpt-4.1-mini"),
+                input=prompt
+            )
+            raw_prediction = (ai_response.output_text or "").strip()
+            if raw_prediction.startswith("```"):
+                raw_prediction = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_prediction, flags=re.IGNORECASE)
+            parsed = json.loads(raw_prediction)
+            if isinstance(parsed, dict) and parsed.get("direction") in ("BULLISH", "BEARISH", "MIXED", "WAIT"):
+                confidence = parsed.get("confidence_percent")
+                if not isinstance(confidence, int) or confidence < 50 or confidence > 85:
+                    confidence = None
+                prediction = {
+                    "direction": parsed["direction"],
+                    "confidence_percent": confidence,
+                    "summary": str(parsed.get("summary") or "No concise prediction available.")[:240],
+                    "basis": str(parsed.get("basis") or "")[:180],
+                    "status": "ready" if parsed.get("status") == "ready" else "insufficient_evidence"
+                }
+        except Exception:
+            logger.exception("Mr Smeltah XAUUSD news prediction generation failed")
+            prediction = {
+                "direction": "WAIT",
+                "confidence_percent": None,
+                "summary": "Prediction temporarily unavailable; external news research is still displayed.",
+                "basis": "AI prediction service did not return a verified assessment.",
+                "status": "unavailable"
+            }
+
     payload = {
         "provider": "Firecrawl external web and news search",
         "instrument": "XAUUSD",
@@ -1066,14 +1125,14 @@ def xauusd_news_brief():
         "date": now.date().isoformat(),
         "research_count": len(deduplicated),
         "research_items": deduplicated[:12],
+        "prediction": prediction,
         "daily_brief": (
             "Mr. Smeltah searched external web and news sources for US economic releases and developments relevant to gold. "
-            "Open the original sources to verify publication details and figures before relying on them."
+            "News evidence is reviewed for possible XAUUSD impact; missing figures are not invented."
         ),
         "data_note": (
             "This page is now researched independently of SiftingIO. Search results are discovery leads, not an official economic calendar. "
-            "Previous, consensus/forecast and actual figures are shown only when clearly published in the linked source; "
-            "search snippets are not treated as verified official values. Event times and release status must be checked against the issuing agency."
+            "Previous, consensus/forecast and actual figures are not inferred from search snippets. Confirm important releases with the issuing agency."
         ),
         "figure_policy": "No missing previous, consensus or actual figure is estimated or invented.",
         "sources_checked": ["External web search", "External news search"]
