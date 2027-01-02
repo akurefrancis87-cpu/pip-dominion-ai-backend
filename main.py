@@ -1119,6 +1119,93 @@ def analyze_market(market: str, symbol: str, interval: str = "15m"):
         "note":"A wick test is not a confirmed break. Recent swing points are confirmed only after the right-side candles close."
     }
 
+    # Higher-timeframe context: use the next meaningful timeframe above the chart.
+    higher_timeframe_map = {
+        "1m":"15m", "2m":"15m", "3m":"15m", "4m":"15m", "5m":"1h",
+        "10m":"1h", "15m":"1h", "20m":"1h", "30m":"4h", "45m":"4h",
+        "1h":"4h", "2h":"4h", "3h":"4h", "4h":"1d", "6h":"1d",
+        "8h":"1d", "12h":"1d", "1d":"1w", "1w":"1mo"
+    }
+    higher_interval = higher_timeframe_map.get(interval)
+    higher_context = {
+        "timeframe": higher_interval or "Unavailable",
+        "direction": "Unconfirmed",
+        "structure": "Higher-timeframe context is unavailable for this chart timeframe.",
+        "status": "unconfirmed",
+        "method": "SiftingIO candles; 20-candle close direction and confirmed swing structure"
+    }
+    if higher_interval:
+        try:
+            higher_data = market_bars(market, symbol, interval=higher_interval, limit=180)
+            higher_candles = higher_data.get("candles", [])
+            if len(higher_candles) >= 40:
+                higher_closes = [c["close"] for c in higher_candles]
+                higher_highs = [c["high"] for c in higher_candles]
+                higher_lows = [c["low"] for c in higher_candles]
+                # Compare recent and preceding 20-candle ranges to avoid relying on one candle.
+                recent_hh = max(higher_highs[-20:])
+                recent_ll = min(higher_lows[-20:])
+                prior_hh = max(higher_highs[-40:-20])
+                prior_ll = min(higher_lows[-40:-20])
+                close_change = higher_closes[-1] - higher_closes[-20]
+                if recent_hh > prior_hh and recent_ll > prior_ll and close_change > 0:
+                    higher_direction = "Bullish"
+                    higher_structure = "Higher highs and higher lows; recent closes are rising."
+                elif recent_hh < prior_hh and recent_ll < prior_ll and close_change < 0:
+                    higher_direction = "Bearish"
+                    higher_structure = "Lower highs and lower lows; recent closes are falling."
+                elif close_change > 0:
+                    higher_direction = "Bullish"
+                    higher_structure = "Recent closes are rising, but swing structure is mixed."
+                elif close_change < 0:
+                    higher_direction = "Bearish"
+                    higher_structure = "Recent closes are falling, but swing structure is mixed."
+                else:
+                    higher_direction = "Sideways"
+                    higher_structure = "No clear directional movement across the recent higher-timeframe candles."
+                higher_context = {
+                    "timeframe": higher_interval,
+                    "direction": higher_direction,
+                    "structure": higher_structure,
+                    "status": "confirmed",
+                    "latest_price": higher_closes[-1],
+                    "candles_used": len(higher_candles),
+                    "method": "SiftingIO candles; recent 20-candle range compared with prior 20 candles"
+                }
+        except Exception as error:
+            logger.warning("Higher-timeframe context unavailable for %s %s %s: %s", market, symbol, higher_interval, error)
+
+    if setup:
+        distance_to_entry = abs(last["close"] - setup["entry"])
+        market_tolerance = max(atr * 0.15, abs(last["close"]) * 0.00002)
+        is_correct_limit_side = (
+            (setup["direction"] == "BUY" and setup["entry"] < last["close"]) or
+            (setup["direction"] == "SELL" and setup["entry"] > last["close"])
+        )
+        if distance_to_entry <= market_tolerance:
+            setup["order_type"] = "MARKET ORDER"
+            setup["order_instruction"] = "Entry is close to the current analysed price; verify the live broker quote before execution."
+        elif is_correct_limit_side:
+            setup["order_type"] = "LIMIT ORDER"
+            setup["order_instruction"] = "Wait for price to retrace to the planned entry zone; do not chase price."
+        else:
+            setup["order_type"] = "Not suitable"
+            setup["order_instruction"] = "The proposed entry is on the wrong side of current price for a limit order. Wait for a fresh setup."
+            setup = None
+
+    alignment = "unconfirmed"
+    if higher_context["status"] == "confirmed" and setup:
+        if higher_context["direction"] == "Sideways":
+            alignment = "neutral"
+        elif (setup["direction"] == "BUY" and higher_context["direction"] == "Bullish") or (setup["direction"] == "SELL" and higher_context["direction"] == "Bearish"):
+            alignment = "with_trend"
+        else:
+            alignment = "countertrend"
+            setup["trend_warning"] = "This lower-timeframe setup opposes the prevailing " + higher_context["timeframe"] + " " + higher_context["direction"].lower() + " trend. Treat it as a countertrend retracement, use extra caution, and prefer waiting for a setup aligned with the higher timeframe."
+            setup["confidence"] = "Low"
+    elif higher_context["status"] == "confirmed":
+        alignment = "no_setup"
+
     return {
         "provider": "Pip Dominion rule-based SMC engine",
         "market": market.lower(), "symbol": symbol.upper(), "interval": interval,
@@ -1126,6 +1213,7 @@ def analyze_market(market: str, symbol: str, interval: str = "15m"):
         "fair_value_gap": fvg, "order_block": order_block,
         "demand_zone": demand_zone, "supply_zone": supply_zone,
         "latest_price": last["close"], "setup": setup, "structure_map": structure_map,
+        "higher_timeframe": higher_context, "trend_alignment": alignment,
         "disclaimer": "Rule-based technical output, not a guaranteed signal. Confirm zones and execution conditions before trading."
     }
 
