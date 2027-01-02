@@ -1004,6 +1004,47 @@ def xauusd_news_brief():
         }
     ]
 
+    # Fetch the official BLS Employment Situation release schedule separately.
+    # This keeps the NFP date visible even if the AI summarizer or search snippets fail.
+    official_calendar_events = []
+    try:
+        bls_response = httpx.get(
+            "https://www.bls.gov/schedule/news_release/empsit.htm",
+            headers={"User-Agent": "PipDominionAI/1.0 (economic calendar lookup)"},
+            timeout=15.0
+        )
+        if bls_response.status_code == 200:
+            bls_text = re.sub(r"<[^>]+>", " ", bls_response.text)
+            bls_text = re.sub(r"\\s+", " ", html.unescape(bls_text))
+            release_pattern = re.compile(
+                r"(?P<reference>[A-Za-z]+\\s+20\\d{2})\\s+"
+                r"(?P<month>[A-Za-z]{3})\\.?\\s*(?P<day>\\d{1,2}),\\s*(?P<year>20\\d{2})\\s+"
+                r"(?P<time>\\d{1,2}:\\d{2}\\s*[AP]M)",
+                re.IGNORECASE
+            )
+            for match in release_pattern.finditer(bls_text):
+                try:
+                    release_date = datetime.strptime(
+                        f"{match.group('month')} {match.group('day')} {match.group('year')}",
+                        "%b %d %Y"
+                    ).date()
+                except ValueError:
+                    continue
+                if next_week_start <= release_date <= next_week_end:
+                    official_calendar_events.append({
+                        "event": "US Non-Farm Payrolls (Employment Situation)",
+                        "date": release_date.isoformat(),
+                        "time": match.group("time").upper(),
+                        "impact": "High",
+                        "previous": None,
+                        "consensus": None,
+                        "actual": None,
+                        "gold_impact": "Stronger payrolls may support USD and pressure gold; weaker payrolls may support gold.",
+                        "source": "US Bureau of Labor Statistics"
+                    })
+    except Exception:
+        logger.exception("Official BLS Employment Situation calendar lookup failed")
+
     collected = []
     for search in searches:
         try:
@@ -1137,8 +1178,25 @@ def xauusd_news_brief():
                 "status": "unavailable"
             }
 
+    # Preserve official calendar events even when the AI prediction request fails.
+    if official_calendar_events:
+        existing_events = prediction.get("next_week_events", [])
+        if not isinstance(existing_events, list):
+            existing_events = []
+        known_dates = {(str(item.get("event", "")).lower(), str(item.get("date", ""))) for item in existing_events if isinstance(item, dict)}
+        for official_event in official_calendar_events:
+            key = (official_event["event"].lower(), official_event["date"])
+            if key not in known_dates:
+                existing_events.append(official_event)
+        existing_events.sort(key=lambda item: str(item.get("date", "")))
+        prediction["next_week_events"] = existing_events[:6]
+        if prediction.get("status") == "unavailable":
+            prediction["summary"] = "Next week's official NFP date is confirmed; directional bias waits for stronger market evidence."
+            prediction["basis"] = "Official BLS release schedule confirmed."
+            prediction["status"] = "insufficient_evidence"
+
     payload = {
-        "provider": "Firecrawl external web and news search",
+        "provider": "Firecrawl research + official BLS calendar",
         "instrument": "XAUUSD",
         "generated_at": now.isoformat(),
         "date": now.date().isoformat(),
