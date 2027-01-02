@@ -983,7 +983,15 @@ def xauusd_news_brief():
     if cached and time.monotonic() - cached["stored_at"] < 900:
         return cached["payload"]
 
+    next_week_start = (now + timedelta(days=(7 - now.weekday()) % 7 or 7)).date()
+    next_week_end = next_week_start + timedelta(days=6)
+    next_week_window = f"{next_week_start.isoformat()} to {next_week_end.isoformat()}"
     searches = [
+        {
+            "query": f"US high impact economic calendar events next week {next_week_window} CPI PPI nonfarm payrolls NFP FOMC Federal Reserve release schedule",
+            "sources": ["web"],
+            "limit": 8
+        },
         {
             "query": "Upcoming US high impact economic releases CPI PPI nonfarm payrolls NFP FOMC Federal Reserve calendar previous consensus forecast actual",
             "sources": ["web"],
@@ -1080,9 +1088,14 @@ def xauusd_news_brief():
         prompt = (
             "You are Mr. Smeltah, a concise XAUUSD news-impact analyst. Assess only the likely short-term directional impact "
             "of the supplied external news on spot gold (XAUUSD). Do not give a trade entry or technical chart analysis. "
+            f"Also identify next week's high-impact US events for the date window {next_week_window}. "
             "Return JSON only with keys direction (BULLISH, BEARISH, MIXED, or WAIT), confidence_percent (integer 50-85 or null), "
-            "summary (one short sentence, maximum 25 words), basis (maximum 20 words), status (ready or insufficient_evidence). "
-            "Confidence is analytical confidence in the directional news bias, NOT a probability of profit and NOT an expected percentage price move. "
+            "summary (one short sentence, maximum 25 words), basis (maximum 20 words), status (ready or insufficient_evidence), "
+            "and next_week_events (array of at most 8 objects with event, date, time, impact, previous, consensus, actual, gold_impact). "
+            "Include only events whose date and high impact status are supported by supplied evidence; do not guess dates or times. "
+            "For missing previous, consensus or actual values use null. Mark actual as null when not yet released. "
+            "Sort events by date and show high-impact events only. Keep gold_impact to one short phrase. "
+            "Confidence is analytical confidence in directional news bias, NOT probability of profit and NOT expected percentage price move. "
             "Use WAIT and null when sources are weak, stale, contradictory, or insufficient. Never invent facts or economic figures. "
             "Do not treat search snippets as confirmed official releases. News evidence: " + json.dumps(compact_results, ensure_ascii=False)
         )
@@ -1106,7 +1119,8 @@ def xauusd_news_brief():
                     "confidence_percent": confidence,
                     "summary": str(parsed.get("summary") or "No concise prediction available.")[:240],
                     "basis": str(parsed.get("basis") or "")[:180],
-                    "status": "ready" if parsed.get("status") == "ready" else "insufficient_evidence"
+                    "status": "ready" if parsed.get("status") == "ready" else "insufficient_evidence",
+                    "next_week_events": parsed.get("next_week_events", []) if isinstance(parsed.get("next_week_events", []), list) else []
                 }
         except Exception:
             logger.exception("Mr Smeltah XAUUSD news prediction generation failed")
@@ -1124,6 +1138,7 @@ def xauusd_news_brief():
         "generated_at": now.isoformat(),
         "date": now.date().isoformat(),
         "research_count": len(deduplicated),
+        "next_week_window": next_week_window,
         "research_items": deduplicated[:12],
         "prediction": prediction,
         "daily_brief": (
