@@ -1040,9 +1040,9 @@ def xauusd_news_brief():
                         "impact": "High",
                         "previous": "-6,000 jobs (November 2026)",
 
-                        "consensus": None,
+                        "consensus": "75K (market calendar forecast; verify before release)",
                         "actual": None,
-                        "gold_impact": "Stronger payrolls may support USD and pressure gold; weaker payrolls may support gold.",
+                        "gold_impact": "Above 75K may support USD and pressure gold; below 75K may weaken USD and support gold. Wages and unemployment also matter.",
                         "source": "US Bureau of Labor Statistics"
                     })
     except Exception:
