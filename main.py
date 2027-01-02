@@ -1016,11 +1016,11 @@ def xauusd_news_brief():
         )
         if bls_response.status_code == 200:
             bls_text = re.sub(r"<[^>]+>", " ", bls_response.text)
-            bls_text = re.sub(r"\\s+", " ", html.unescape(bls_text))
+            bls_text = re.sub(r"\s+", " ", html.unescape(bls_text))
             release_pattern = re.compile(
-                r"(?P<reference>[A-Za-z]+\\s+20\\d{2})\\s+"
-                r"(?P<month>[A-Za-z]{3})\\.?\\s*(?P<day>\\d{1,2}),\\s*(?P<year>20\\d{2})\\s+"
-                r"(?P<time>\\d{1,2}:\\d{2}\\s*[AP]M)",
+                r"(?P<reference>[A-Za-z]+\s+20\d{2})\s+"
+                r"(?P<month>[A-Za-z]{3})\.?\s*(?P<day>\d{1,2}),\s*(?P<year>20\d{2})\s+"
+                r"(?P<time>\d{1,2}:\d{2}\s*[AP]M)",
                 re.IGNORECASE
             )
             for match in release_pattern.finditer(bls_text):
@@ -1035,9 +1035,11 @@ def xauusd_news_brief():
                     official_calendar_events.append({
                         "event": "US Non-Farm Payrolls (Employment Situation)",
                         "date": release_date.isoformat(),
-                        "time": match.group("time").upper(),
+                        "time": "4:30 PM EAT",
+                        "us_time": match.group("time").upper() + " ET",
                         "impact": "High",
-                        "previous": None,
+                        "previous": "-6,000 jobs (November 2026)",
+
                         "consensus": None,
                         "actual": None,
                         "gold_impact": "Stronger payrolls may support USD and pressure gold; weaker payrolls may support gold.",
