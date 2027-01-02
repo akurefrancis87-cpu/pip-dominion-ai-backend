@@ -972,122 +972,111 @@ def us_economic_calendar(from_date: str = "", to_date: str = ""):
 
 @app.get("/api/xauusd/news")
 def xauusd_news_brief():
-    """Daily XAUUSD-focused high-impact USD news brief, sourced only from SiftingIO."""
-    api_key = os.getenv("SIFTING_API_KEY", "").strip()
-    if not api_key:
-        raise HTTPException(status_code=503, detail="SiftingIO API key is not configured. XAUUSD news brief is paused.")
+    """Search external web and news sources for XAUUSD-relevant economic developments."""
+    firecrawl_key = os.getenv("FIRECRAWL_API_KEY", "").strip()
+    if not firecrawl_key:
+        raise HTTPException(status_code=503, detail="Firecrawl is not configured. External XAUUSD news research is paused.")
 
     now = datetime.now(timezone.utc)
-    start_date = now.date()
-    end_date = start_date + timedelta(days=14)
-    cache_key = ("xauusd-news", start_date.isoformat(), end_date.isoformat())
+    cache_key = ("xauusd-firecrawl-research", now.date().isoformat())
     cached = ECONOMIC_CALENDAR_CACHE.get(cache_key)
-    if cached and time.monotonic() - cached["stored_at"] < ECONOMIC_CALENDAR_CACHE_TTL_SECONDS:
+    if cached and time.monotonic() - cached["stored_at"] < 3600:
         return cached["payload"]
 
-    params = urlencode({
-        "country": "US",
-        "impact": "high",
-        "from": start_date.isoformat(),
-        "to": end_date.isoformat(),
-        "limit": 200
-    })
-    request = urllib.request.Request(
-        SIFTING_BASE_URL + "/v1/fnd/economic-calendar?" + params,
-        headers={"X-API-Key": api_key, "Accept": "application/json", "User-Agent": "PipDominionAI/1.0"}
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            provider_data = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        if error.code == 429:
-            raise HTTPException(status_code=429, detail="SiftingIO calendar rate limit reached. XAUUSD news brief will retry later.")
-        if error.code in (401, 403):
-            raise HTTPException(status_code=502, detail="SiftingIO rejected the configured API key for its economic calendar.")
-        logger.exception("SiftingIO XAUUSD economic calendar request failed")
-        raise HTTPException(status_code=502, detail="SiftingIO economic calendar is temporarily unavailable.")
-    except Exception:
-        logger.exception("SiftingIO XAUUSD economic calendar request failed")
-        raise HTTPException(status_code=502, detail="Unable to retrieve XAUUSD news events from SiftingIO.")
-
-    if not isinstance(provider_data, dict) or not isinstance(provider_data.get("events"), list):
-        raise HTTPException(status_code=502, detail="SiftingIO returned an unexpected economic calendar response.")
-
-    def gold_impact_note(name):
-        label = (name or "").lower()
-        if any(term in label for term in ("consumer price", "cpi", "producer price", "ppi", "pce", "inflation")):
-            return {
-                "why_gold_cares": "Inflation data can shift expectations for Federal Reserve interest rates, Treasury yields and the US dollar, all important drivers for gold.",
-                "stronger_case": "An inflation reading above market expectations may lift yields and the US dollar, which can pressure gold. The market reaction is not guaranteed.",
-                "weaker_case": "An inflation reading below expectations may ease yield and dollar pressure and can support gold, depending on the wider market reaction."
-            }
-        if any(term in label for term in ("nonfarm", "payroll", "employment", "jobless", "unemployment", "jolts")):
-            return {
-                "why_gold_cares": "US labour-market strength influences Federal Reserve rate expectations, Treasury yields and the US dollar.",
-                "stronger_case": "Stronger-than-expected labour data may support the dollar and yields, creating a potential headwind for gold.",
-                "weaker_case": "Weaker-than-expected labour data may reduce rate expectations and support gold, although risk sentiment can change the response."
-            }
-        if any(term in label for term in ("fomc", "federal funds", "interest rate", "fed decision", "fed chair", "monetary policy")):
-            return {
-                "why_gold_cares": "Federal Reserve decisions and guidance can quickly reprice interest-rate expectations, Treasury yields and the US dollar.",
-                "stronger_case": "A more hawkish-than-expected message may lift yields and the dollar and weigh on gold.",
-                "weaker_case": "A more dovish-than-expected message may ease yields and dollar strength and support gold."
-            }
-        if any(term in label for term in ("gdp", "retail sales", " ism ", "manufacturing", "services", "consumer confidence")):
-            return {
-                "why_gold_cares": "Growth and demand indicators can alter expectations for US rates and the dollar, which can affect gold.",
-                "stronger_case": "A stronger reading may support the dollar and yields and create a possible headwind for gold.",
-                "weaker_case": "A weaker reading may soften the dollar and yields and may support gold, depending on risk sentiment."
-            }
-        return {
-            "why_gold_cares": "This high-impact US release can influence the dollar, Treasury yields or broader risk sentiment, which can flow through to gold.",
-            "stronger_case": "A stronger-than-expected result may support the dollar or yields and could pressure gold; confirm the actual market reaction.",
-            "weaker_case": "A weaker-than-expected result may soften the dollar or yields and could support gold; confirm the actual market reaction."
+    searches = [
+        {
+            "query": "Upcoming US high impact economic releases CPI PPI nonfarm payrolls NFP FOMC Federal Reserve calendar previous consensus forecast actual",
+            "sources": ["web"],
+            "limit": 6
+        },
+        {
+            "query": "Latest gold XAUUSD news US dollar Treasury yields Federal Reserve inflation employment geopolitical developments",
+            "sources": ["news", "web"],
+            "limit": 6
         }
+    ]
 
-    events = []
-    for item in provider_data["events"]:
-        if not isinstance(item, dict):
-            continue
-        scheduled_at = item.get("scheduled_at")
-        if not scheduled_at:
-            continue
+    collected = []
+    for search in searches:
         try:
-            event_time = datetime.fromisoformat(str(scheduled_at).replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if event_time.date() < start_date or event_time.date() > end_date:
-            continue
-        notes = gold_impact_note(item.get("name", ""))
-        events.append({
-            "event_id": item.get("event_id"),
-            "name": item.get("name") or "US economic release",
-            "currency": item.get("currency") or "USD",
-            "impact": item.get("impact") or "high",
-            "agency": item.get("agency"),
-            "scheduled_at": scheduled_at,
-            "actual": item.get("actual"),
-            "previous": item.get("previous"),
-            "consensus": item.get("consensus"),
-            "released_at": item.get("released_at"),
-            **notes
-        })
+            response = httpx.post(
+                "https://api.firecrawl.dev/v2/search",
+                headers={
+                    "Authorization": "Bearer " + firecrawl_key,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json"
+                },
+                json=search,
+                timeout=35.0
+            )
+        except httpx.RequestError:
+            logger.exception("Firecrawl XAUUSD news search request failed")
+            raise HTTPException(status_code=502, detail="Firecrawl could not be reached. External XAUUSD news research will retry later.")
 
-    events.sort(key=lambda event: event["scheduled_at"])
+        if response.status_code == 401:
+            raise HTTPException(status_code=503, detail="Firecrawl rejected the configured API key. Please check the Render environment variable.")
+        if response.status_code == 429:
+            raise HTTPException(status_code=429, detail="Firecrawl search limit reached. XAUUSD news research is paused until credits or rate limits reset.")
+        if response.status_code >= 400:
+            logger.error("Firecrawl search failed: HTTP %s %s", response.status_code, response.text[:400])
+            raise HTTPException(status_code=502, detail="Firecrawl search returned an error. External news research is temporarily unavailable.")
+
+        try:
+            result = response.json()
+        except ValueError:
+            raise HTTPException(status_code=502, detail="Firecrawl returned an unreadable search response.")
+
+        if not isinstance(result, dict) or result.get("success") is False:
+            raise HTTPException(status_code=502, detail="Firecrawl did not confirm a successful news search.")
+
+        data = result.get("data") if isinstance(result.get("data"), dict) else result
+        for category in ("web", "news"):
+            rows = data.get(category, [])
+            if not isinstance(rows, list):
+                continue
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                url = item.get("url") or item.get("sourceURL")
+                title = item.get("title")
+                if not url or not title or not str(url).startswith(("https://", "http://")):
+                    continue
+                collected.append({
+                    "title": str(title)[:300],
+                    "url": str(url)[:2000],
+                    "description": str(item.get("description") or item.get("snippet") or "")[:1800],
+                    "source": str(item.get("source") or item.get("siteName") or "")[:160],
+                    "category": category,
+                    "published_at": item.get("publishedDate") or item.get("date") or None
+                })
+
+    deduplicated = []
+    seen_urls = set()
+    for item in collected:
+        normalized_url = item["url"].split("#", 1)[0].rstrip("/")
+        if normalized_url in seen_urls:
+            continue
+        seen_urls.add(normalized_url)
+        deduplicated.append(item)
+
     payload = {
-        "provider": "SiftingIO",
+        "provider": "Firecrawl external web and news search",
         "instrument": "XAUUSD",
         "generated_at": now.isoformat(),
-        "date": start_date.isoformat(),
-        "coverage": "US high-impact economic releases",
-        "event_count": len(events),
-        "events": events,
+        "date": now.date().isoformat(),
+        "research_count": len(deduplicated),
+        "research_items": deduplicated[:12],
         "daily_brief": (
-            "Mr. Smeltah is monitoring the upcoming high-impact US releases most relevant to XAUUSD. "
-            "Gold may react through changes in US dollar strength, Treasury yields, Federal Reserve expectations and risk sentiment. "
-            "The scenarios below are conditional explanations, not guaranteed price forecasts or BUY/SELL signals."
+            "Mr. Smeltah searched external web and news sources for US economic releases and developments relevant to gold. "
+            "Open the original sources to verify publication details and figures before relying on them."
         ),
-        "data_note": "SiftingIO currently supplies the forward event schedule. Actual, previous and consensus fields may be null until its release-value population is available. Missing figures are not estimated or invented."
+        "data_note": (
+            "This page is now researched independently of SiftingIO. Search results are discovery leads, not an official economic calendar. "
+            "Previous, consensus/forecast and actual figures are shown only when clearly published in the linked source; "
+            "search snippets are not treated as verified official values. Event times and release status must be checked against the issuing agency."
+        ),
+        "figure_policy": "No missing previous, consensus or actual figure is estimated or invented.",
+        "sources_checked": ["External web search", "External news search"]
     }
     if len(ECONOMIC_CALENDAR_CACHE) > 40:
         ECONOMIC_CALENDAR_CACHE.clear()
